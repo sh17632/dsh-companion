@@ -130,7 +130,6 @@ export const DEFAULTS = {
   messaging: {
     maxPartChars: 20,
     maxParts: 4,
-    detailMaxPartChars: 80,
     emojiEnabled: true,
     emojiChance: 0.35,
     noStageDirections: true,
@@ -202,6 +201,16 @@ export const DEFAULTS = {
 
   emotion: {
     baseline: { affection: 0, trust: 0.5, valence: 0.15, arousal: 0.35, dominance: 0.5 },
+  elastic: {
+    enabled: true,
+    clamp: 0.5,
+    k: 0.6,
+    minStep: 0.01,
+    affectionRetain: 0.15,
+    trustRetain: 0.02,
+    labelHysteresis: 0.05,
+    idleHalfLifeHours: 4,
+  },
     ranges: {
       affection: [0, 100],
       trust: [0, 1],
@@ -266,16 +275,20 @@ export const DEFAULTS = {
     },
     lengthVariation: '- 句长要有变化；不要连续两轮重复同一句收尾。',
     emojiOffTemplate: '- 不要使用 emoji 或颜文字。',
+    adultTemplate: '- 这是成年人之间的私密对话，可以描写亲密与情欲。\n- 仍然保持人设：有情绪、有铺垫，不要写成说明书。\n- 不涉及未成年人、真实人物、非自愿、违法行为。',
     guidance:
       '以上是记忆与状态，不是本轮对话；优先采信注入内容；不要复述记忆。',
   },
 
   replyPlan: {
     enabled: true,
-    usePlanner: true,
-    maxTokens: 200,
-    timeoutMs: 12000,
+    useJudge: true,
+    historyTurns: 3,
+    maxTokens: 500,
+    timeoutMs: 10000,
   },
+
+  adult: { enabled: false, ageConfirmed: false },
 
   tools: { inspect: false, memory: false },
   debug: false,

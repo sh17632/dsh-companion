@@ -1,8 +1,10 @@
 /**
- * 表达计划：情绪 → 姿态 → 本轮回复的“形状”（动作/长度/条数/语气）。
+ * 表达计划：情绪 → 姿态 → 本轮回复的“形状”（长度 / 条数 / 语气）。
  *
- * 目的：让情绪真正影响行为，而不是只改一句“表达：…”。
- * 采样是概率的：同样的状态也可能这一次短、下一次长，但分布随情绪移动。
+ * 只管结构，不管内容：
+ * - 说什么交给主模型；
+ * - 用哪条记忆交给 associate.js 的素材选择；
+ * - 这里只决定“说多少、几条、什么语气”。
  */
 
 const LENGTH_SPECS = {
@@ -10,17 +12,6 @@ const LENGTH_SPECS = {
   short: { lines: 1, chars: 22, label: '短' },
   normal: { lines: 2, chars: 45, label: '正常' },
   long: { lines: 2, chars: 110, label: '长' },
-}
-
-const ACTS = ['answer', 'ask', 'tease', 'deflect', 'share', 'comfort']
-
-const ACT_LABEL = {
-  answer: '直接回答',
-  ask: '反问或追问',
-  tease: '调侃',
-  deflect: '收住、不展开',
-  share: '主动说自己的事',
-  comfort: '安慰',
 }
 
 function pick(weights, random) {
@@ -64,23 +55,18 @@ export function postureOf(state, config = {}) {
   return { energy, warmth, talk, initiative, edge, trust: trust >= 0.6 ? 'high' : 'low' }
 }
 
-function actWeights(posture) {
-  const base = { answer: 3, ask: 2, tease: 1, deflect: 1, share: 1, comfort: 1 }
-  if (posture.warmth === 'warm') { base.tease += 1; base.share += 1; base.comfort += 1 }
-  if (posture.warmth === 'cold') { base.deflect += 2; base.tease = 0; base.comfort = 0; base.share = 0 }
-  if (posture.energy === 'high') { base.tease += 1; base.answer -= 1 }
-  if (posture.energy === 'low') { base.deflect += 1; base.share = 0 }
-  if (posture.edge === 'edgy') base.tease += 2
-  if (posture.initiative === 'proactive') { base.share += 2; base.ask += 1 }
-  if (posture.talk === 'terse') { base.answer += 1; base.ask -= 1 }
-  if (posture.talk === 'expansive') { base.share += 1; base.comfort += 1 }
-  return Object.fromEntries(Object.entries(base).map(([key, value]) => [key, Math.max(0, value)]))
-}
-
 function lengthWeights(posture) {
   if (posture.talk === 'terse') return { tiny: 4, short: 5, normal: 1, long: 0.2 }
   if (posture.talk === 'expansive') return { tiny: 1, short: 3, normal: 5, long: 3 }
   return { tiny: 1.5, short: 4, normal: 5, long: 1.5 }
+}
+
+function toneOf(posture) {
+  if (posture.warmth === 'cold') return 'low'
+  if (posture.edge === 'edgy') return 'dry'
+  if (posture.warmth === 'warm' && posture.energy === 'high') return 'playful'
+  if (posture.warmth === 'warm') return 'warm'
+  return 'neutral'
 }
 
 export function emotionHint(state, posture) {
@@ -93,14 +79,6 @@ export function emotionHint(state, posture) {
   if (dominance <= 0.35) return '心里没底，会先用试探的话'
   if (affection >= 45 && valence >= 0.1) return '想亲近，但嘴上会挡一下'
   return '平静，按平时的语气'
-}
-
-function toneOf(posture) {
-  if (posture.warmth === 'cold') return 'low'
-  if (posture.edge === 'edgy') return 'dry'
-  if (posture.warmth === 'warm' && posture.energy === 'high') return 'playful'
-  if (posture.warmth === 'warm') return 'warm'
-  return 'neutral'
 }
 
 /**
@@ -116,11 +94,9 @@ export function planFor(posture, options = {}) {
   if (sameShape) {
     length = random() < 0.5 ? 'tiny' : 'long'
   }
-  const act = pick(actWeights(posture), random)
   const spec = LENGTH_SPECS[length]
   const lines = length === 'tiny' ? 1 : length === 'short' ? (random() < 0.7 ? 1 : 2) : spec.lines
   return {
-    act,
     length,
     lines,
     chars: spec.chars,
@@ -129,19 +105,15 @@ export function planFor(posture, options = {}) {
   }
 }
 
+/** 只渲染结构：长度、条数、语气、情绪表现。 */
 export function renderPlan(plan) {
-  const shareBridge = plan.act === 'share' ? '- 先接住上一句（一句话），再转到你要说的事，不要硬切。' : ''
-  const emotionLine = plan.emotionHint ? `- 情绪表现：${plan.emotionHint}` : ''
   return [
     '[本轮表达]',
-    `- 动作：${ACT_LABEL[plan.act] ?? plan.act}`,
-    `- 长度：${plan.lines} 条以内，总字数约 ${plan.chars}`,
+    `- 长度：最多 ${plan.lines} 条，总字数不超过 ${plan.chars}`,
     `- 语气：${plan.tone}`,
-    plan.keyPoint ? `- 要点：${plan.keyPoint}` : '',
-    emotionLine,
-    shareBridge,
+    plan.emotionHint ? `- 情绪表现：${plan.emotionHint}` : '',
     '- 不要解释设定，不要每轮都追问；同一个梗不要连续两轮重复。',
   ].filter(Boolean).join('\n')
 }
 
-export { LENGTH_SPECS, ACT_LABEL, ACTS }
+export { LENGTH_SPECS }

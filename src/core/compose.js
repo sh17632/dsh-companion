@@ -40,7 +40,7 @@ function orderItems(records, order) {
  *   nowMs?: number,
  * }} input
  */
-export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], detail = false, lengthMode = 'normal', planText = '' }) {
+export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], lengthMode = 'normal', planText = '', anchorsText = '' }) {
   const injection = config.injection
   const records = toRecords(memories)
 
@@ -66,14 +66,14 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
     // 表情开关关闭时明确禁止；开启时才给上限规则
   }
   if (injection.messagingTemplate) {
-    const mode = detail ? 'long' : lengthMode
+    const mode = lengthMode
     const lengthTemplate = injection.lengthTemplates?.[mode] ?? injection.lengthTemplates?.normal
     const lengthLine = lengthTemplate
       ? renderTemplate(lengthTemplate, { maxPartChars: config.messaging?.maxPartChars ?? 20 })
       : ''
     messagingLines.push(renderTemplate(injection.messagingTemplate, {
-      maxPartChars: detail ? (config.messaging?.detailMaxPartChars ?? 80) : (config.messaging?.maxPartChars ?? 20),
-      maxParts: detail ? 3 : (config.messaging?.maxParts ?? 4),
+      maxPartChars: config.messaging?.maxPartChars ?? 20,
+      maxParts: config.messaging?.maxParts ?? 4,
     }))
     if (!planText) {
       if (lengthLine) messagingLines.push(lengthLine)
@@ -132,8 +132,17 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
   }
 
   const lines = []
+  if (config.adult?.enabled && injection.adultTemplate) {
+    lines.push('')
+    lines.push('[本会话]')
+    lines.push(injection.adultTemplate)
+  }
   if (planText) {
     lines.push(planText)
+    lines.push('')
+  }
+  if (anchorsText) {
+    lines.push(anchorsText)
     lines.push('')
   }
   if (canon.length > 0) {

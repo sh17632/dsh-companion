@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "characterId": "fatfish-test",
+  "affection": 0,
+  "trust": 0.5,
+  "valence": 0.15,
+  "arousal": 0.35,
+  "dominance": 0.5,
+  "updatedAt": "2026-12-05T20:55:14.365Z",
+  "labelId": "neutral"
+}

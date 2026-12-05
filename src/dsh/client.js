@@ -827,6 +827,21 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState(() => build(data.state))
       const [status, setStatus] = useState('idle')
       const skipRef = useRef(true)
+      const [elastic, setElastic] = useState(null)
+      const elasticSkip = useRef(true)
+
+      useEffect(() => {
+        callApi('settings.get').then((value) => setElastic(value.emotion?.elastic ?? value.settings?.emotion?.elastic ?? null)).catch((error) => onError(error.message))
+      }, [])
+
+      useEffect(() => {
+        if (!elastic) return undefined
+        if (elasticSkip.current) { elasticSkip.current = false; return undefined }
+        const timer = setTimeout(() => {
+          callApi('settings.update', { emotion: { elastic } }).catch((error) => onError(error.message))
+        }, 500)
+        return () => clearTimeout(timer)
+      }, [elastic])
 
       useEffect(() => {
         if (skipRef.current) { skipRef.current = false; return undefined }
@@ -896,6 +911,41 @@ window.__ModuleLoader__.load({
             h('span', { className: 'cmp-status' }, statusText),
             h('button', { className: 'cmp-link', onClick: reset }, '恢复初始值'),
           ),
+        ),
+        h('div', { className: 'cmp-card' },
+          h('div', { className: 'cmp-card-title' }, '弹性回归'),
+          elastic ? h(React.Fragment, null,
+            h(Switch, {
+              checked: elastic.enabled !== false,
+              onChange: (v) => setElastic({ ...elastic, enabled: v }),
+              label: '启用弹性回归',
+              hint: '偏离越大回落越快；回落的一部分沉淀为好感/信任',
+            }),
+            (() => {
+              const rows = [
+                ['单轮最大变化', 'clamp', 0.05, 1, 0.05, 2, '一句话最多能把心情推多远'],
+                ['衰减系数 k', 'k', 0, 2, 0.05, 2, '越大，大偏离回落越快'],
+                ['最低回落', 'minStep', 0, 0.1, 0.005, 3, '每轮至少回落多少'],
+                ['好感沉淀', 'affectionRetain', 0, 0.5, 0.01, 2, '回落量转成好感的比例'],
+                ['信任沉淀', 'trustRetain', 0, 0.2, 0.005, 3, '回落量转成信任的比例'],
+                ['标签迟滞', 'labelHysteresis', 0, 0.2, 0.01, 2, '防止心情标签来回跳'],
+                ['闲置半衰期(小时)', 'idleHalfLifeHours', 0.5, 48, 0.5, 1, '长时间不说话时按小时回落'],
+              ]
+              return rows.map(([label, key, min, max, step, digits, hint]) => h(React.Fragment, { key },
+                h('label', { className: 'cmp-field' },
+                  h('span', null, label),
+                  h('input', {
+                    type: 'number', min, max, step,
+                    value: elastic[key],
+                    onChange: (e) => setElastic({ ...elastic, [key]: e.target.value === '' ? '' : Number(e.target.value) }),
+                  }),
+                  h('span', { className: 'cmp-pers-dim-val' }, Number(elastic[key] ?? 0).toFixed(digits)),
+                ),
+                h('p', { className: 'cmp-hint' }, hint),
+              ))
+            })(),
+            h('p', { className: 'cmp-hint' }, '修改后下一轮生效；关闭则回到固定半衰期。'),
+          ) : h('div', { className: 'cmp-empty' }, '正在读取…'),
         ),
         h('div', { className: 'cmp-card' },
           h('div', { className: 'cmp-card-title' }, '情绪轮廓（由五维换算）'),
@@ -981,6 +1031,8 @@ window.__ModuleLoader__.load({
           field('随机抖动(ms)', draft.rhythm.jitterMs, (v) => rhy({ jitterMs: v }), '总等待上随机多加的时间. 默认 3800.'),
           h('div', { className: 'cmp-card-sub' }, '✂️ 内容判定'),
           field('每段最大字数', draft.messaging.maxPartChars, (v) => msg({ maxPartChars: v }), 'API 回复超过这个字数就拆成多条短消息.'),
+          h('div', { className: 'cmp-card-sub' }, '🧭 回复判断'),
+          field('参考最近几轮', draft.replyPlan?.historyTurns ?? 3, (v) => setDraft({ ...draft, replyPlan: { ...(draft.replyPlan ?? {}), historyTurns: v } }), 'planner 会读最近 N 轮原文，1–6，默认 3'),
           h(Switch, {
             checked: draft.messaging.noStageDirections,
             onChange: (v) => msg({ noStageDirections: v }),
@@ -996,6 +1048,16 @@ window.__ModuleLoader__.load({
           draft.messaging.emojiEnabled !== false
             ? rangeField('表情概率', draft.messaging.emojiChance, (v) => msg({ emojiChance: v }), '0~1，越高越常带表情. 默认 0.35.')
             : null,
+          h('div', { className: 'cmp-card-sub' }, '🔞 成人向'),
+          h(Switch, {
+            checked: draft.adult?.enabled === true,
+            onChange: (v) => {
+              if (v && typeof window !== 'undefined' && !window.confirm('仅限成年人；不会绕过服务商审核，只调整提示词。继续？')) return
+              setDraft({ ...draft, adult: { ...(draft.adult ?? {}), enabled: v, ageConfirmed: v } })
+            },
+            label: '允许亲密/情欲内容',
+            hint: '仅调整提示词；云端模型仍可能拒绝或截断',
+          }),
           h('div', { className: 'cmp-card-sub' }, '🚫 抗拒词'),
           h('label', { className: 'cmp-field' },
             h('span', null, '抗拒词'),

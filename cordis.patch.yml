@@ -26,6 +26,8 @@
             {"delta":{"affection":0,"trust":0,"valence":0,"arousal":0,"dominance":0},"reason":"一句话理由"}
             规则：delta 是这次对话引起的增量，不是绝对值；affection 范围 -3~3，其余 -0.3~0.3；
             没有明显情绪变化时就全给 0。dominance 是安全感/掌控感。
+            被安抚、被抱住、示弱或接受照顾时，dominance 给负值（-0.05~-0.2）；
+            设边界、下命令、掌控节奏时只给 +0.02~+0.05，不要超过 +0.05。
 
     - id: preset-companion
       name: '@deepseek-ai/dsh-agent-preset'

@@ -42,12 +42,12 @@ test('计划：连续三轮同档会强制换档', () => {
   }
 })
 
-test('计划：渲染包含动作、长度、语气', () => {
-  const plan = { act: 'tease', length: 'short', lines: 1, chars: 22, tone: 'playful', keyPoint: '拿奶茶开涮' }
+test('计划：只渲染结构，不渲染内容', () => {
+  const plan = { length: 'short', lines: 1, chars: 22, tone: 'playful', emotionHint: '兴奋' }
   const text = renderPlan(plan)
   assert.match(text, /\[本轮表达\]/)
-  assert.match(text, /调侃/)
-  assert.match(text, /1 条以内/)
+  assert.match(text, /最多 1 条/)
   assert.match(text, /playful/)
-  assert.match(text, /拿奶茶开涮/)
+  assert.match(text, /兴奋/)
+  assert.doesNotMatch(text, /要点|动作/)
 })

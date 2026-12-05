@@ -8,12 +8,16 @@
  */
 import os from 'node:os'
 import fs from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import zlib from 'node:zlib'
 import path from 'node:path'
 
 import { resolveConfig } from '../core/config.js'
 import { canonPrompt, conflictsWith, findSameTopic, isAboutUser, isDuplicateText, parseClaims } from '../core/canon.js'
-import { ACT_LABEL, emotionHint, planFor, postureOf, renderPlan } from '../core/posture.js'
+import { emotionHint, planFor, postureOf, renderPlan } from '../core/posture.js'
+import { pickAnchors, renderAnchors } from '../core/associate.js'
+import { LENGTH_CAPS, buildJudgePrompt, normalizeDecision, parseJudge, renderDecision } from '../core/judge.js'
+import { appendTurns, trimTurns } from '../core/history.js'
 import { jaccard } from '../core/tokenize.js'
 import { createHeuristicExtractor } from '../core/extract.js'
 import { createLlmExtractor } from '../adapters/llm-extractor.js'
@@ -126,6 +130,16 @@ class Runtime {
     this.config = config
     this.logger = ctx.logger ?? console
     this.root = resolveRoot(config)
+    // 同步预读人设：systemPrompt.section 是同步求值，异步 load 可能还没跑完
+    try {
+      const profileFile = path.join(this.root, config.character.id, 'character.json')
+      const raw = JSON.parse(readFileSync(profileFile, 'utf8').replace(/^\uFEFF/, ''))
+      this.profile = normalizeProfile(raw, config.character.name || '香雪')
+      this.personaText = renderPersona(this.profile, {})
+    } catch {
+      this.profile = null
+      this.personaText = ''
+    }
     this.store = null
     this.state = null
     this.stateFile = null
@@ -154,6 +168,7 @@ class Runtime {
       ? decayState(stored, this.config, now)
       : createInitialState(this.config, now)
     this.settingsPath = path.join(this.root, characterId, this.config.store.settingsFile)
+    this.turnsPath = path.join(this.root, characterId, 'recent-turns.json')
     const overrides = await readJson(this.settingsPath)
     if (overrides?.messaging) Object.assign(this.config.messaging, overrides.messaging)
     if (overrides?.rhythm) Object.assign(this.config.rhythm, overrides.rhythm)
@@ -162,6 +177,11 @@ class Runtime {
     if (overrides?.embedding) Object.assign(this.config.embedding, overrides.embedding)
     if (overrides?.memory) Object.assign(this.config.memory, overrides.memory)
     if (overrides?.tools) Object.assign(this.config.tools, overrides.tools)
+    if (overrides?.replyPlan) Object.assign(this.config.replyPlan, overrides.replyPlan)
+    if (overrides?.emotion?.elastic) Object.assign(this.config.emotion.elastic, overrides.emotion.elastic)
+    if (overrides?.adult) Object.assign(this.config.adult, overrides.adult)
+    const savedTurns = await readJson(this.turnsPath).catch(() => null)
+    if (Array.isArray(savedTurns)) this.history = trimTurns(savedTurns, this.config.replyPlan?.historyTurns ?? 3)
     if (overrides?.extraction?.strategy) this.config.extraction.strategy = overrides.extraction.strategy
 
     this.complete = this.createComplete()
@@ -246,6 +266,16 @@ class Runtime {
     memory.consolidateDays = clampInt(memory.consolidateDays, 1, 365, 7)
     memory.minImportance = clampNum(memory.minImportance, 0, 1, 0.45)
 
+    const elastic = { ...this.config.emotion.elastic, ...(patch?.emotion?.elastic ?? {}) }
+    elastic.enabled = elastic.enabled !== false
+    elastic.clamp = clampNum(elastic.clamp, 0.05, 1, 0.5)
+    elastic.k = clampNum(elastic.k, 0, 2, 0.6)
+    elastic.minStep = clampNum(elastic.minStep, 0, 0.1, 0.01)
+    elastic.affectionRetain = clampNum(elastic.affectionRetain, 0, 0.5, 0.15)
+    elastic.trustRetain = clampNum(elastic.trustRetain, 0, 0.2, 0.02)
+    elastic.labelHysteresis = clampNum(elastic.labelHysteresis, 0, 0.2, 0.05)
+    elastic.idleHalfLifeHours = clampNum(elastic.idleHalfLifeHours, 0.5, 48, 4)
+
     const tools = { ...this.config.tools, ...(patch?.tools ?? {}) }
     tools.memory = Boolean(tools.memory)
 
@@ -259,6 +289,16 @@ class Runtime {
     this.config.memory = memory
     this.config.extraction.strategy = strategy
     this.config.tools = tools
+    this.config.emotion.elastic = elastic
+    const replyPlan = { ...this.config.replyPlan, ...(patch?.replyPlan ?? {}) }
+    replyPlan.historyTurns = clampInt(replyPlan.historyTurns, 1, 6, 3)
+    replyPlan.enabled = replyPlan.enabled !== false
+    replyPlan.useJudge = replyPlan.useJudge !== false
+    this.config.replyPlan = replyPlan
+    const adult = { ...this.config.adult, ...(patch?.adult ?? {}) }
+    adult.enabled = Boolean(adult.enabled)
+    adult.ageConfirmed = Boolean(adult.ageConfirmed)
+    this.config.adult = adult
 
     this.embedder = embedding.mode === 'external'
       ? createEmbeddingClient(this.config, { logger: this.logger })
@@ -277,8 +317,11 @@ class Runtime {
       memory,
       extraction: { strategy },
       tools,
+      emotion: { elastic },
+      replyPlan,
+      adult,
     })
-    return { messaging, rhythm, embedding, memory, extraction: { strategy }, tools }
+    return { messaging, rhythm, embedding, memory, extraction: { strategy }, tools, emotion: { elastic }, replyPlan, adult }
 
   }
 
@@ -725,49 +768,6 @@ class Runtime {
     this.turnCount = (this.turnCount ?? 0) + 1
     const planIntent = /(安排|计划|约定|约|明天|后天|周末|见面|行程|什么时候|几点)/.test(userText)
     const posture = postureOf(this.state, { warmAffection: 45 })
-    const plan = planFor(posture, { recent: this.recentPlans ?? [] })
-    let keyPoint = ''
-    if (this.config.replyPlan?.usePlanner && this.complete) {
-      try {
-        const contextLines = result.selected
-          .filter((item) => planIntent || item.record.kind !== 'commitment')
-          .slice(0, 3)
-          .map((item) => item.record.text)
-          .join('\n')
-        const raw = await this.complete({
-          system: '你是表达规划器，只输出 JSON，不要写台词。',
-          user: [
-            '根据用户这句话和她的状态，给出这一轮要说的“要点”，20 字以内。',
-            `动作：${ACT_LABEL[plan.act] ?? plan.act}；语气：${plan.tone}；目标长度：约 ${plan.chars} 字。`,
-            contextLines ? `可用记忆：\n${contextLines}` : '',
-            this.recentTopics?.length ? `最近说过：${this.recentTopics.slice(-2).join('；')}（不要重复这些梗）` : '',
-            `用户：${userText}`,
-            '只输出 JSON：{"keyPoint":"..."}',
-          ].filter(Boolean).join('\n'),
-          maxTokens: this.config.replyPlan.maxTokens ?? 200,
-          timeoutMs: this.config.replyPlan.timeoutMs ?? 12000,
-        })
-        const start = raw.indexOf('{')
-        const end = raw.lastIndexOf('}')
-        if (start >= 0 && end > start) {
-          const data = JSON.parse(raw.slice(start, end + 1))
-          keyPoint = String(data?.keyPoint ?? '').trim().slice(0, 40)
-        }
-      } catch {
-        keyPoint = ''
-      }
-    }
-    const planWithPoint = { ...plan, keyPoint, emotionHint: emotionHint(this.state, posture) }
-    const planText = this.config.replyPlan?.enabled === false ? '' : renderPlan(planWithPoint)
-    this.lastPlan = planWithPoint
-    void writeJson(path.join(this.root, this.config.character.id, 'last-plan.json'), {
-      at: new Date().toISOString(),
-      posture: planWithPoint.posture,
-      plan: { act: plan.act, length: plan.length, lines: plan.lines, chars: plan.chars, tone: plan.tone },
-      keyPoint,
-      emotionHint: planWithPoint.emotionHint,
-    }).catch(() => {})
-
     this.commitmentSeen = this.commitmentSeen ?? new Map()
     const seen = this.commitmentSeen
     const memoriesForCompose = result.selected.filter((item) => {
@@ -782,6 +782,82 @@ class Runtime {
     this.lastCommitments = new Set(
       memoriesForCompose.filter((item) => item.record.kind === 'commitment').map((item) => item.record.text),
     )
+    const canonItems = this.canonFor(userText)
+    const baseAnchors = pickAnchors({
+      items: memoriesForCompose,
+      canon: canonItems,
+      recent: this.recentAnchors ?? [],
+      userText,
+    })
+
+    const historyTurns = Math.min(6, Math.max(1, Number(this.config.replyPlan?.historyTurns ?? 3)))
+    const history = (this.history ?? []).slice(-historyTurns * 2)
+    const lastHer = [...history].reverse().find((item) => item.role === 'her')
+    const lastAt = history[history.length - 1]?.at
+    const gapMs = lastAt ? Math.max(0, now - lastAt) : null
+    const gapText = gapMs === null ? '刚聊过' : gapMs < 60_000 ? '刚刚' : gapMs < 3_600_000 ? `${Math.round(gapMs / 60_000)} 分钟前` : gapMs < 86_400_000 ? `${Math.round(gapMs / 3_600_000)} 小时前` : `${Math.round(gapMs / 86_400_000)} 天前`
+    const signals = { lastWasQuestion: lastHer ? /[？?]|吗|呢|吧$/.test(lastHer.text) : false, gapText }
+
+    const plan = planFor(posture, { recent: this.recentPlans ?? [] })
+    let decision = null
+    let judgePrompt = ''
+    let judgeRaw = ''
+    if (this.config.replyPlan?.useJudge !== false && this.complete) {
+      try {
+        judgePrompt = buildJudgePrompt({
+          userText,
+          posture,
+          recentReplies: (this.recentPlans ?? []).slice(-2).map((item) => item.chars),
+          candidates: baseAnchors,
+          history,
+          signals,
+        })
+        const raw = await this.complete({
+          system: '你是回复判断器，只输出 JSON。',
+          user: judgePrompt,
+          maxTokens: this.config.replyPlan?.maxTokens ?? 220,
+          timeoutMs: this.config.replyPlan?.timeoutMs ?? 10000,
+        })
+        judgeRaw = String(raw ?? '').slice(0, 300)
+        decision = normalizeDecision(parseJudge(raw))
+      } catch {
+        decision = null
+      }
+    }
+    if (decision) {
+      plan.length = decision.length
+      plan.lines = decision.lines
+      plan.chars = LENGTH_CAPS[decision.length] ?? 90
+    }
+    const chosen = decision && decision.anchor >= 0 ? baseAnchors[decision.anchor] : null
+    const anchors = chosen
+      ? [chosen, ...baseAnchors.filter((item) => item !== chosen)]
+      : baseAnchors
+    const finalAnchors = anchors.slice(0, 2)
+    this.recentAnchors = [...(this.recentAnchors ?? []), ...finalAnchors.map((item) => item.text)].slice(-6)
+    const anchorsText = renderAnchors(finalAnchors)
+    const planWithPoint = { ...plan, emotionHint: emotionHint(this.state, posture) }
+    const planText = this.config.replyPlan?.enabled === false
+      ? ''
+      : decision
+        ? renderDecision(decision, planWithPoint)
+        : renderPlan(planWithPoint)
+    this.lastPlan = planWithPoint
+    void writeJson(path.join(this.root, this.config.character.id, 'last-plan.json'), {
+      at: new Date().toISOString(),
+      posture: planWithPoint.posture,
+      plan: { length: plan.length, lines: plan.lines, chars: plan.chars, tone: plan.tone },
+      decision,
+      judge: {
+        historyCount: history.length,
+        lastWasQuestion: signals.lastWasQuestion,
+        gapText: signals.gapText,
+        promptChars: judgePrompt.length,
+        raw: judgeRaw,
+      },
+      emotionHint: planWithPoint.emotionHint,
+    }).catch(() => {})
+
     const displayRecords = memoriesForCompose.map((item) => {
       if (item.record.kind === 'commitment' && item.record.dueAt) {
         return { ...item, record: { ...item.record, displayDate: item.record.dueAt } }
@@ -793,8 +869,8 @@ class Runtime {
       memories: displayRecords,
       currentValues: currentValuesFrom(this.store.all()),
       dayFacts,
-      canon: this.canonFor(userText),
-      detail: /详细|展开|解释清楚|具体说|多说|讲清楚/.test(userText),
+      canon: canonItems,
+      anchorsText,
       planText,
       config: this.config,
       nowMs: now,
@@ -964,8 +1040,8 @@ class Runtime {
     if (!turn || !assistantText) return
     const shapeLines = assistantText.split(/\n+/).filter((line) => line.trim()).length || 1
     this.recentPlans = [...(this.recentPlans ?? []), { length: this.lastPlan?.length ?? 'normal', lines: shapeLines, chars: assistantText.length }].slice(-5)
-    const topic = String(this.lastPlan?.keyPoint ?? '').slice(0, 20)
-    if (topic) this.recentTopics = [...(this.recentTopics ?? []), topic].slice(-3)
+    this.history = appendTurns(this.history ?? [], turn.userText, assistantText, this.config.replyPlan?.historyTurns ?? 3, turn.at ?? Date.now())
+    void writeJson(this.turnsPath, this.history).catch(() => {})
 
     this.enqueue(async () => {
       await this.load()
@@ -1070,6 +1146,7 @@ class Runtime {
 
       if (appraisal?.delta) {
         this.state = emotionStep(this.state, appraisal.delta, this.config, now)
+      this.state.labelId = labelFor(this.state, this.config).id
         await writeJson(this.stateFile, this.state)
 
         if (this.appraisalStore) {
@@ -1204,6 +1281,9 @@ class Runtime {
         memory: this.config.memory,
         extraction: { strategy: this.config.extraction.strategy },
         tools: this.config.tools,
+        emotion: { elastic: this.config.emotion.elastic },
+        adult: this.config.adult,
+        replyPlan: this.config.replyPlan,
       },
       label: labelFor(this.state, this.config).label,
       expression: expressionFor(this.state, this.config),
@@ -1338,6 +1418,9 @@ function createRpcHandler(runtime) {
             memory: runtime.config.memory,
             extraction: { strategy: runtime.config.extraction.strategy },
             tools: runtime.config.tools,
+            emotion: { elastic: runtime.config.emotion.elastic },
+            adult: runtime.config.adult,
+            replyPlan: runtime.config.replyPlan,
           })
         case 'settings.update':
           return rpcOk(await runtime.updateSettings(payload ?? {}))
