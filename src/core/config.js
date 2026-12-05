@@ -290,6 +290,13 @@ export const DEFAULTS = {
 
   adult: { enabled: false, ageConfirmed: false },
 
+  bus: {
+    enabled: true,
+    ratePerMinute: 2,
+    wake: 'followup',
+    aliases: {},
+  },
+
   tools: { inspect: false, memory: false },
   debug: false,
 }

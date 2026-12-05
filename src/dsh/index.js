@@ -11,6 +11,7 @@ import fs from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import zlib from 'node:zlib'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 
 import { resolveConfig } from '../core/config.js'
 import { canonPrompt, conflictsWith, findSameTopic, isAboutUser, isDuplicateText, parseClaims } from '../core/canon.js'
@@ -19,6 +20,7 @@ import { pickAnchors, renderAnchors } from '../core/associate.js'
 import { LENGTH_CAPS, buildJudgePrompt, normalizeDecision, parseJudge, renderDecision } from '../core/judge.js'
 import { appendTurns, trimTurns } from '../core/history.js'
 import { jaccard } from '../core/tokenize.js'
+import { checkRate, inboundText, parseInbound, peersFromSessions, recordSend, resolvePeer } from '../core/bus.js'
 import { createHeuristicExtractor } from '../core/extract.js'
 import { createLlmExtractor } from '../adapters/llm-extractor.js'
 import { createWriter, makeId, normalizeText } from '../core/memory-writer.js'
@@ -180,6 +182,7 @@ class Runtime {
     if (overrides?.replyPlan) Object.assign(this.config.replyPlan, overrides.replyPlan)
     if (overrides?.emotion?.elastic) Object.assign(this.config.emotion.elastic, overrides.emotion.elastic)
     if (overrides?.adult) Object.assign(this.config.adult, overrides.adult)
+    if (overrides?.bus) Object.assign(this.config.bus, overrides.bus)
     const savedTurns = await readJson(this.turnsPath).catch(() => null)
     if (Array.isArray(savedTurns)) this.history = trimTurns(savedTurns, this.config.replyPlan?.historyTurns ?? 3)
     if (overrides?.extraction?.strategy) this.config.extraction.strategy = overrides.extraction.strategy
@@ -299,6 +302,12 @@ class Runtime {
     adult.enabled = Boolean(adult.enabled)
     adult.ageConfirmed = Boolean(adult.ageConfirmed)
     this.config.adult = adult
+    const bus = { ...this.config.bus, ...(patch?.bus ?? {}) }
+    bus.enabled = bus.enabled !== false
+    bus.ratePerMinute = clampInt(bus.ratePerMinute, 0, 20, 2)
+    bus.wake = bus.wake === 'steer' ? 'steer' : 'followup'
+    bus.aliases = bus.aliases && typeof bus.aliases === 'object' ? bus.aliases : {}
+    this.config.bus = bus
 
     this.embedder = embedding.mode === 'external'
       ? createEmbeddingClient(this.config, { logger: this.logger })
@@ -820,6 +829,10 @@ class Runtime {
         })
         judgeRaw = String(raw ?? '').slice(0, 300)
         decision = normalizeDecision(parseJudge(raw))
+        if (decision) {
+          if ((this.askMuteUntil ?? 0) >= this.turnCount || (this.questionStreak ?? 0) >= 2) decision.ask = 'none'
+          if ((this.questionStreak ?? 0) >= 3) this.askMuteUntil = this.turnCount + 2
+        }
       } catch {
         decision = null
       }
@@ -927,6 +940,66 @@ class Runtime {
       topic: item.record.topic,
       text: item.record.text,
     }))
+  }
+
+  async loadBusState() {
+    if (this.busState) return
+    this.busState = (await readJson(path.join(this.root, 'bus-state.json')).catch(() => null)) ?? { aliases: {}, sent: [], inbox: [] }
+    if (!this.busState.aliases) this.busState.aliases = {}
+    if (!Array.isArray(this.busState.sent)) this.busState.sent = []
+  }
+
+  async busPeers() {
+    await this.load()
+    await this.loadBusState()
+    const agents = this.ctx.get?.('agents')
+    const peers = peersFromSessions(this.root, this.busState.aliases)
+    void writeJson(path.join(this.root, 'bus-diag.json'), { at: new Date().toISOString(), root: this.root, peers: peers.length }).catch(() => {})
+    return peers.map((peer) => ({
+      ...peer,
+      live: Boolean(agents?.get?.(peer.id)),
+    }))
+  }
+
+  async busSend({ to, text, fromId }) {
+    await this.load()
+    await this.loadBusState()
+    const peers = await this.busPeers()
+    const resolved = resolvePeer(peers, to)
+    if (!resolved.peer) {
+      return { ok: false, code: resolved.error, candidates: resolved.candidates ?? [], detail: '没有找到这个角色' }
+    }
+    const target = resolved.peer
+    if (target.id === fromId) return { ok: false, code: 'self', detail: '不能发给自己' }
+    const pair = String(fromId ?? 'unknown') + '->' + target.id
+    const now = Date.now()
+    const rate = checkRate(this.busState, pair, now, this.config.bus?.ratePerMinute ?? 2)
+    if (!rate.ok) {
+      return { ok: false, code: 'rate_limited', retryAt: rate.retryAt, limit: rate.limit, detail: '发得太快，这一分钟先别发了' }
+    }
+    const agents = this.ctx.get?.('agents')
+    let agent = agents?.get?.(target.id)
+    if (!agent) {
+      const controller = this.ctx.get?.('sessionController')
+      let found
+      try {
+        found = controller?.agents?.resolveAgent ? await controller.agents.resolveAgent(target.id) : undefined
+      } catch {
+        found = undefined
+      }
+      agent = found?.agent
+    }
+    if (!agent) return { ok: false, code: 'offline', detail: '对方会话不在线，消息没有发出去' }
+    const fromLabel = peers.find((peer) => peer.id === fromId)?.label ?? '另一个会话'
+    agent.followup({
+      id: randomUUID(),
+      role: 'user',
+      content: [{ type: 'text', text: inboundText(fromLabel, text) }],
+      source: { kind: 'user' },
+    })
+    this.busState = recordSend(this.busState, pair, now)
+    await writeJson(path.join(this.root, 'bus-state.json'), this.busState).catch(() => {})
+    return { ok: true, delivered: true, to: target.label }
   }
 
   async extractCanon(userText, assistantText) {
@@ -1040,6 +1113,7 @@ class Runtime {
     if (!turn || !assistantText) return
     const shapeLines = assistantText.split(/\n+/).filter((line) => line.trim()).length || 1
     this.recentPlans = [...(this.recentPlans ?? []), { length: this.lastPlan?.length ?? 'normal', lines: shapeLines, chars: assistantText.length }].slice(-5)
+    this.questionStreak = /[？?]\s*$/.test(assistantText.trim()) ? (this.questionStreak ?? 0) + 1 : 0
     this.history = appendTurns(this.history ?? [], turn.userText, assistantText, this.config.replyPlan?.historyTurns ?? 3, turn.at ?? Date.now())
     void writeJson(this.turnsPath, this.history).catch(() => {})
 
@@ -1283,6 +1357,7 @@ class Runtime {
         tools: this.config.tools,
         emotion: { elastic: this.config.emotion.elastic },
         adult: this.config.adult,
+        bus: this.config.bus,
         replyPlan: this.config.replyPlan,
       },
       label: labelFor(this.state, this.config).label,
@@ -1420,8 +1495,11 @@ function createRpcHandler(runtime) {
             tools: runtime.config.tools,
             emotion: { elastic: runtime.config.emotion.elastic },
             adult: runtime.config.adult,
+            bus: runtime.config.bus,
             replyPlan: runtime.config.replyPlan,
           })
+        case 'bus.list':
+          return rpcOk(await runtime.busPeers())
         case 'settings.update':
           return rpcOk(await runtime.updateSettings(payload ?? {}))
         case 'persona.get':
@@ -1681,6 +1759,67 @@ function createManager(ctx, config) {
 
 
 
+const textOutput = (schema) => ({
+  schema,
+  render: (args, value) => [{ type: 'text', text: String(value?.result ?? '') }],
+})
+
+const tool = (name, description, parameters, handler) => ({
+  name,
+  description,
+  parameters,
+  output: textOutput({
+    type: 'object',
+    properties: { result: { type: 'string' } },
+    required: ['result'],
+    additionalProperties: false,
+  }),
+  execute: handler,
+})
+
+function buildBusTools(manager) {
+  const sessionOf = (exec) => exec?.agent?.session?.id ?? exec?.agent?.sessionId ?? exec?.agent?.id ?? 'default'
+  return [
+    tool('agents_list', '列出可以互通消息的角色（label 与是否在线）。', {
+      type: 'object',
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    }, async (_args, exec) => {
+      const runtime = manager.for(sessionOf(exec))
+      await runtime.load()
+      if (runtime.config.bus?.enabled === false) return { result: '互通未启用' }
+      const peers = await runtime.busPeers()
+      return {
+        result: peers.length === 0
+          ? '没有可联系的角色'
+          : peers.map((peer) => peer.label + '（' + (peer.live ? '在线' : '离线') + '）').join('\n'),
+      }
+    }),
+    tool('agents_send', '给另一个角色发一条消息。发送成功后对方会处理；本调用不返回对方回复。', {
+      type: 'object',
+      properties: {
+        to: { type: 'string', description: '目标角色的 label 或 id' },
+        message: { type: 'string', description: '要发给对方的内容' },
+      },
+      required: ['to', 'message'],
+      additionalProperties: false,
+    }, async (args, exec) => {
+      const runtime = manager.for(sessionOf(exec))
+      await runtime.load()
+      if (runtime.config.bus?.enabled === false) return { result: '互通未启用' }
+      const outcome = await runtime.busSend({ to: args.to, text: args.message, fromId: sessionOf(exec) })
+      if (outcome.ok) return { result: '已发送给 ' + outcome.to }
+      if (outcome.code === 'ambiguous-target') {
+        return { result: '有多个同名角色：' + (outcome.candidates ?? []).join('、') + '；请用 label 指定' }
+      }
+      if (outcome.code === 'rate_limited') return { result: '这一分钟发得太多了，先停一下' }
+      if (outcome.code === 'offline') return { result: '对方不在线，消息没有发出去' }
+      return { result: '发送失败：' + (outcome.detail ?? outcome.code ?? '未知原因') }
+    }),
+  ]
+}
+
 function buildMemoryTools(manager) {
   const sessionOf = (exec) => exec?.agent?.session?.id ?? exec?.agent?.sessionId ?? exec?.agent?.id ?? 'default'
   const enabledFor = async (exec) => {
@@ -1689,22 +1828,6 @@ function buildMemoryTools(manager) {
     return Boolean(runtime.config.tools?.memory)
   }
   const disabled = { result: '记忆工具未启用（设置 → 记忆 → 管理 → 记忆维护 → 允许模型读写记忆）' }
-  const textOutput = (schema) => ({
-    schema,
-    render: (args, value) => [{ type: 'text', text: String(value?.result ?? '') }],
-  })
-  const tool = (name, description, parameters, handler) => ({
-    name,
-    description,
-    parameters,
-    output: textOutput({
-      type: 'object',
-      properties: { result: { type: 'string' } },
-      required: ['result'],
-      additionalProperties: false,
-    }),
-    execute: handler,
-  })
   const defs = [
     tool('memory_search', '搜索长期记忆。用户提到“你还记得…”或需要过去的事实时使用。', {
       type: 'object',
@@ -1929,7 +2052,7 @@ export function apply(ctx, rawConfig = {}) {
   if (toolsService?.register) ctx.effect(() => {
     let disposers = []
     try {
-      const definitions = buildMemoryTools(manager)
+      const definitions = [...buildMemoryTools(manager), ...buildBusTools(manager)]
       disposers = definitions.map((definition) => toolsService.register(definition))
       void writeJson(path.join(resolveRoot(config), 'tool-registry.json'), {
         at: new Date().toISOString(),

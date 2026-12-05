@@ -995,6 +995,7 @@ window.__ModuleLoader__.load({
 
       const msg = (patch) => setDraft({ ...draft, messaging: { ...draft.messaging, ...patch } })
       const rhy = (patch) => setDraft({ ...draft, rhythm: { ...draft.rhythm, ...patch } })
+      const bus = (patch) => setDraft({ ...draft, bus: { ...(draft.bus ?? {}), ...patch } })
       const statusText = { idle: '', saving: '保存中…', saved: '已保存', error: '保存失败' }[status]
 
       const field = (label, value, onChange, hint) => h(React.Fragment, null,
@@ -1058,6 +1059,21 @@ window.__ModuleLoader__.load({
             label: '允许亲密/情欲内容',
             hint: '仅调整提示词；云端模型仍可能拒绝或截断',
           }),
+
+          h('div', { className: 'cmp-card-sub' }, '🔗 会话互通'),
+          h(Switch, {
+            checked: draft.bus?.enabled !== false,
+            onChange: (v) => bus({ enabled: v }),
+            label: '允许角色之间互发消息',
+            hint: '发送成功才算发出；对方下一轮处理',
+          }),
+          field('互通限流(条/分钟)', draft.bus?.ratePerMinute ?? 2, (v) => bus({ ratePerMinute: v }), '每对角色每分钟最多几条，默认 2'),
+          busPeers.length === 0
+            ? h('p', { className: 'cmp-hint' }, '还没有可联系的角色')
+            : h('div', { className: 'cmp-memory-list' }, busPeers.map((peer) => h('div', { key: peer.id, className: 'cmp-mem-detail-line' },
+                h('span', { className: 'cmp-kind' }, peer.live ? '在线' : '离线'),
+                h('span', null, peer.label + (peer.name !== peer.label ? '（' + peer.name + '）' : '')),
+              ))),
           h('div', { className: 'cmp-card-sub' }, '🚫 抗拒词'),
           h('label', { className: 'cmp-field' },
             h('span', null, '抗拒词'),

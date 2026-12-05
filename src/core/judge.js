@@ -13,9 +13,10 @@
 const MODES = ['answer', 'react', 'ask', 'share', 'deflect']
 const LENGTHS = ['tiny', 'short', 'normal', 'long']
 const DEMANDS = ['high', 'some', 'none']
+const ASK_LEVELS = ['none', 'one', 'ok']
 const WILLINGNESS = ['high', 'normal', 'low']
 
-export function buildJudgePrompt({ userText, posture, recentReplies = [], candidates = [], history = [], signals = {} }) {
+export function buildJudgePrompt({ userText, posture, recentReplies = [], candidates = [], history = [], signals = {}, peers = [], inbound = null }) {
   const lines = [
     '判断这一轮该怎么回。只输出 JSON，不要写台词。',
     '',
@@ -26,6 +27,11 @@ export function buildJudgePrompt({ userText, posture, recentReplies = [], candid
     '- 上一轮已经追问过 → 不要连续 ask',
     '- 如果用户这句话和最近对话里她说过的事实矛盾，或明显在纠正一个正确信息 → conflict: true，并在 conflictWith 写一句冲突点',
     '- 不要因为用户语气强硬就默认接受；拿不准时 conflict: false',
+    '- 用户让你去问/联系另一个角色 → contact: {to, message}；否则 contact: null',
+    '- contact.message 用你自己的身份写给对方；不要替用户自称，用户说“我…”时转成“他让我告诉你…”',
+    '- 这条消息来自另一个角色 → replyTo: 发件人 label；否则 replyTo: ""',
+    '- 判断 ask（本轮能不能提问）：用户只是附和、上一轮已问过、在收尾 → none；需要澄清关键信息 → one；正常 → ok',
+    '- 例：用户让你转告“我是她男朋友” → message 写“他让我告诉你，他是你男朋友”，不要写成“我是你男朋友”',
     '- 双方在道别、收尾，或连续两轮只是「嗯/好」→ closing: true',
     '- 判断 demand（把这件事回答清楚需要多少信息）：',
     '  一个事实、数值、选择 → some；需要原因、步骤、对比、取舍 → high；只是附和、表情 → none',
@@ -41,10 +47,12 @@ export function buildJudgePrompt({ userText, posture, recentReplies = [], candid
     history.length ? `[最近对话]\n${history.map((item) => `${item.role === 'her' ? '她' : '你'}：${item.text}`).join('\n')}` : '',
     signals.lastWasQuestion !== undefined ? `[信号]\n上一轮她提问：${signals.lastWasQuestion ? '是' : '否'}\n距上一条：${signals.gapText ?? '刚聊过'}` : '',
     candidates.length ? `可选素材（用编号）：\n${candidates.map((item, index) => `${index}. ${item.text}`).join('\n')}` : '',
+    inbound ? `这条消息来自「${inbound.fromLabel}」` : '',
+    peers.length ? `可联系的角色：${peers.map((peer) => peer.label).join('、')}` : '',
     `用户：${userText}`,
     '',
     '输出格式（必须包含 demand 和 willingness，不要输出 length）：',
-    '{"mode":"answer","demand":"some","willingness":"normal","search":false,"closing":false,"conflict":false,"conflictWith":"","topic":"","anchor":-1,"reason":"≤10字"}',
+    '{"mode":"answer","demand":"some","willingness":"normal","search":false,"closing":false,"conflict":false,"conflictWith":"","ask":"ok","contact":null,"replyTo":"","topic":"","anchor":-1,"reason":"≤10字"}',
   ]
   return lines.filter(Boolean).join('\n')
 }
@@ -81,6 +89,11 @@ export function parseJudge(raw) {
     closing: data.closing === true,
     conflict: data.conflict === true,
     conflictWith: String(data.conflictWith ?? '').trim().slice(0, 60),
+    contact: data.contact && typeof data.contact === 'object' && String(data.contact.to ?? '').trim()
+      ? { to: String(data.contact.to).trim().slice(0, 120), message: String(data.contact.message ?? '').trim().slice(0, 300) }
+      : null,
+    replyTo: String(data.replyTo ?? '').trim().slice(0, 120),
+    ask: ASK_LEVELS.includes(data.ask) ? data.ask : 'ok',
     topic,
     anchor,
     reason: String(data.reason ?? '').trim().slice(0, 30),
@@ -112,6 +125,7 @@ export function normalizeDecision(decision) {
     if (next.length === 'normal') next.length = 'short'
     next.lines = 1
   }
+  if (next.closing) next.ask = 'none'
   if (next.mode === 'react') {
     if (next.length === 'long') next.length = 'normal'
     if (next.length === 'normal') next.length = 'short'
@@ -136,6 +150,14 @@ export function renderDecision(decision, plan) {
   if (decision.closing) {
     lines.push('- 这是收尾：可以只回一个词、一个动作，或「嗯。」；不要追问、不要换话题。')
   }
+  if (decision.replyTo) {
+    lines.push(`- 这条来自「${decision.replyTo}」：用 agents_send 回她，再回复用户。`)
+  }
+  if (decision.contact) {
+    lines.push(`- 用 agents_send 给「${decision.contact.to}」发：${decision.contact.message || '（一句话）'}；发完再回用户，发送成功才能说“发了”。`)
+  }
+  if (decision.ask === 'none') lines.push('- 本轮不要提问；用陈述或反应代替。')
+  if (decision.ask === 'one') lines.push('- 本轮最多问一个问题。')
   if (decision.conflict) {
     lines.push(`- 他这句和之前的信息不一致${decision.conflictWith ? `（${decision.conflictWith}）` : ''}：先指出来，不要顺着改口。`)
   }

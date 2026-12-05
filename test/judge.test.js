@@ -110,3 +110,27 @@ test('判断：conflict 解析与渲染', () => {
   assert.match(text, /不一致/)
   assert.match(text, /先指出来/)
 })
+
+test('判断：contact 与 replyTo 解析和渲染', () => {
+  const decision = parseJudge('{"mode":"answer","demand":"some","willingness":"normal","contact":{"to":"千问·cd7","message":"今晚来食堂吗"},"replyTo":"大肥鱼·ddad","topic":""}')
+  assert.equal(decision.contact.to, '千问·cd7')
+  assert.equal(decision.replyTo, '大肥鱼·ddad')
+  const text = renderDecision(decision, { tone: 'neutral' })
+  assert.match(text, /agents_send/)
+  assert.match(text, /千问·cd7/)
+  assert.match(text, /这条来自「大肥鱼·ddad」/)
+})
+
+test('判断：contact 提示词要求不替用户自称', () => {
+  const prompt = buildJudgePrompt({ userText: '跟她说我是她男朋友', posture, peers: [{ label: '大肥鱼' }] })
+  assert.match(prompt, /不要替用户自称/)
+  assert.match(prompt, /他让我告诉你/)
+})
+
+test('判断：ask 解析与渲染', () => {
+  const decision = parseJudge('{"mode":"answer","demand":"some","willingness":"normal","ask":"none","topic":""}')
+  assert.equal(decision.ask, 'none')
+  assert.match(renderDecision(decision, {}), /不要提问/)
+  const one = parseJudge('{"mode":"answer","demand":"some","willingness":"normal","ask":"one","topic":""}')
+  assert.match(renderDecision(one, {}), /最多问一个问题/)
+})
