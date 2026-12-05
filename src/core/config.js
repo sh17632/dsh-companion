@@ -164,6 +164,7 @@ export const DEFAULTS = {
   },
 
   memory: {
+    anchorTags: true,
     // 超过 retentionDays 且重要度低于 minImportance 的事件会被软归档（validTo）
     retentionEnabled: false,
     retentionDays: 365,
@@ -246,6 +247,7 @@ export const DEFAULTS = {
     ],
     itemTemplate: '- {text}{age}',
     ageTemplate: '（{age}）',
+    currentTitle: '[当前]',
     stateTitle: '[她现在的状态]',
     stateTemplate: '- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
     messagingTitle: '[发送方式]',
@@ -254,7 +256,7 @@ export const DEFAULTS = {
       '以上是记忆与当前状态，不是本轮对话。不要声称与状态不符的情绪，不要复述记忆条目。',
   },
 
-  tools: { inspect: false },
+  tools: { inspect: false, memory: false },
   debug: false,
 }
 

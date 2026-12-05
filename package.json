@@ -29,7 +29,8 @@
   "scripts": {
     "test": "node --test test/",
     "test:files": "node test/compose.test.js && node test/dsh-wiring.test.js && node test/emotion.test.js && node test/extract.test.js && node test/retrieval.test.js && node test/store.test.js && node test/writer.test.js",
-    "smoke": "node scripts/smoke.js"
+    "smoke": "node scripts/smoke.js",
+    "eval": "node scripts/eval.mjs"
   },
   "engines": {
     "node": ">=22"

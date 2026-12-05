@@ -388,6 +388,7 @@ window.__ModuleLoader__.load({
       const settings = data.settings ?? {}
       const [draft, setDraft] = useState(() => ({
         memory: { ...(settings.memory ?? {}) },
+        tools: { ...(settings.tools ?? {}) },
         embedding: { ...(settings.embedding ?? {}) },
         strategy: settings.extraction?.strategy ?? 'heuristic',
       }))
@@ -582,6 +583,14 @@ window.__ModuleLoader__.load({
                 ? `检测通过：模型 ${probe.modelId ?? '未知'}，维度 ${probe.dim}，延迟 ${probe.latencyMs ?? '?'}ms，语义差 ${Number(probe.gap ?? 0).toFixed(3)}`
                 : `${probe.ok ? '提示' : '检测失败'}：${probe.reason}`)
           : null,
+
+        h('div', { className: 'cmp-card-sub' }, '🛠 记忆工具'),
+        h(Switch, {
+          checked: Boolean(draft.tools?.memory),
+          onChange: (v) => save({ tools: { memory: v } }),
+          label: '允许模型读写记忆',
+          hint: '开启后注册 memory_search / memory_add / memory_update 三个工具；默认关闭',
+        }),
 
         h('div', { className: 'cmp-card-sub' }, '✂️ 抽取策略'),
         h('div', { className: 'cmp-field' },

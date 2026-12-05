@@ -40,7 +40,7 @@ function orderItems(records, order) {
  *   nowMs?: number,
  * }} input
  */
-export function compose({ state, memories, config, nowMs = Date.now() }) {
+export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [] }) {
   const injection = config.injection
   const records = toRecords(memories)
 
@@ -96,6 +96,11 @@ export function compose({ state, memories, config, nowMs = Date.now() }) {
   }
 
   const lines = []
+  if (currentValues.length > 0) {
+    lines.push(injection.currentTitle ?? '[当前]')
+    for (const item of currentValues) lines.push(`- ${item.label}：${item.value}`)
+    lines.push('')
+  }
   for (const block of blocks) {
     if (block.title) lines.push(block.title)
     lines.push(...block.items)

@@ -67,6 +67,20 @@ const MEMORY_KINDS = new Set(['fact', 'episode', 'commitment', 'reflection'])
 const EMOTION_FIELDS = ['affection', 'trust', 'valence', 'arousal', 'dominance']
 
 /** 过滤掉 embedding 等内部字段，给界面用的公开视图。 */
+function currentValuesFrom(records) {
+  const map = new Map()
+  for (const record of records) {
+    if (record.kind !== 'fact' || record.validTo || !record.predicate) continue
+    const key = String(record.predicate) + '|' + (record.entities ?? []).join(',')
+    const previous = map.get(key)
+    if (!previous || Date.parse(record.validFrom) > Date.parse(previous.validFrom)) map.set(key, record)
+  }
+  return [...map.values()]
+    .sort((a, b) => Date.parse(b.validFrom) - Date.parse(a.validFrom))
+    .slice(0, 6)
+    .map((record) => ({ label: String(record.text).split(/[：:]/)[0], value: record.value || record.text }))
+}
+
 function publicRecord(record) {
   return {
     id: record.id,
@@ -220,6 +234,9 @@ class Runtime {
     memory.consolidateDays = clampInt(memory.consolidateDays, 1, 365, 7)
     memory.minImportance = clampNum(memory.minImportance, 0, 1, 0.45)
 
+    const tools = { ...this.config.tools, ...(patch?.tools ?? {}) }
+    tools.memory = Boolean(tools.memory)
+
     const strategy = ['heuristic', 'llm', 'hybrid'].includes(patch?.extraction?.strategy)
       ? patch.extraction.strategy
       : this.config.extraction.strategy
@@ -229,6 +246,7 @@ class Runtime {
     this.config.embedding = embedding
     this.config.memory = memory
     this.config.extraction.strategy = strategy
+    this.config.tools = tools
 
     this.embedder = embedding.mode === 'external'
       ? createEmbeddingClient(this.config, { logger: this.logger })
@@ -246,8 +264,9 @@ class Runtime {
       embedding,
       memory,
       extraction: { strategy },
+      tools,
     })
-    return { messaging, rhythm, embedding, memory, extraction: { strategy } }
+    return { messaging, rhythm, embedding, memory, extraction: { strategy }, tools }
 
   }
 
@@ -672,6 +691,7 @@ class Runtime {
     const composed = compose({
       state: this.state,
       memories: result.selected,
+      currentValues: currentValuesFrom(this.store.all()),
       config: this.config,
       nowMs: now,
     })
@@ -770,11 +790,33 @@ class Runtime {
         ...(extracted.facts ?? []),
         ...(extracted.commitments ?? []),
         ...(extracted.episodes ?? []),
-      ].map((candidate) => ({
-        ...candidate,
-        mood,
-        source: { session: turn.sessionId, turn: turn.turn },
-      }))
+      ].map((candidate) => {
+        const topic = candidate.value || candidate.predicate || String(candidate.text ?? '').slice(0, 12)
+        const names = [this.profile?.name, this.profile?.playerName].filter(Boolean).join(', ') || '她'
+        const anchor = this.config.memory.anchorTags !== false && candidate.kind !== 'reflection'
+          ? `[${names} — ${topic}] `
+          : ''
+        return {
+          ...candidate,
+          text: anchor + candidate.text,
+          mood,
+          source: { session: turn.sessionId, turn: turn.turn },
+        }
+      })
+
+      if (this.config.memory?.consolidateEnabled) {
+        const stampFile = path.join(this.root, this.config.character.id, 'consolidated.json')
+        const last = (await readJson(stampFile))?.at ?? 0
+        const span = (this.config.memory.consolidateDays ?? 7) * 86_400_000
+        if (Date.now() - last > span) {
+          await writeJson(stampFile, { at: Date.now() })
+          try {
+            await this.memoryConsolidate({ days: this.config.memory.consolidateDays })
+          } catch (error) {
+            this.logger?.warn?.(`[companion] consolidation failed: ${error?.message ?? error}`)
+          }
+        }
+      }
 
       if (candidates.length > 0) {
         const stats = await this.writer.write(candidates)
@@ -920,6 +962,7 @@ class Runtime {
         embedding: this.config.embedding,
         memory: this.config.memory,
         extraction: { strategy: this.config.extraction.strategy },
+        tools: this.config.tools,
       },
       label: labelFor(this.state, this.config).label,
       expression: expressionFor(this.state, this.config),
@@ -1306,6 +1349,71 @@ function createManager(ctx, config) {
 }
 
 
+
+function buildMemoryTools(manager) {
+  const sessionOf = (exec) => exec?.agent?.session?.id ?? exec?.agent?.sessionId ?? exec?.agent?.id ?? 'default'
+  const textOutput = (schema) => ({
+    schema,
+    render: (args, value) => [{ type: 'text', text: String(value?.result ?? '') }],
+  })
+  const tool = (name, description, parameters, handler) => ({
+    name,
+    description,
+    parameters,
+    output: textOutput({
+      type: 'object',
+      properties: { result: { type: 'string' } },
+      required: ['result'],
+      additionalProperties: false,
+    }),
+    execute: handler,
+  })
+  return [
+    tool('memory_search', '搜索长期记忆。用户提到“你还记得…”或需要过去的事实时使用。', {
+      type: 'object',
+      properties: { query: { type: 'string' }, limit: { type: 'number' } },
+      required: ['query'],
+      additionalProperties: false,
+    }, async (args, exec) => {
+      const runtime = manager.for(sessionOf(exec))
+      await runtime.load()
+      const records = runtime.store.all().filter((record) => !record.validTo)
+      const query = String(args.query ?? '').toLowerCase()
+      const hits = records
+        .filter((record) => record.text.toLowerCase().includes(query) || (record.value ?? '').toLowerCase().includes(query))
+        .slice(0, Math.min(10, Number(args.limit) || 5))
+      return { result: hits.length > 0 ? hits.map((record) => `${record.id} | ${record.kind} | ${record.text}`).join('\n') : '没有找到相关记忆' }
+    }),
+    tool('memory_add', '把用户明确要求记住的信息写入长期记忆。', {
+      type: 'object',
+      properties: { text: { type: 'string' }, kind: { type: 'string' } },
+      required: ['text'],
+      additionalProperties: false,
+    }, async (args, exec) => {
+      const runtime = manager.for(sessionOf(exec))
+      await runtime.load()
+      const kind = MEMORY_KINDS.has(args.kind) ? args.kind : 'fact'
+      await runtime.writer.write([{ kind, text: String(args.text ?? ''), importance: 0.7 }])
+      return { result: '已记住' }
+    }),
+    tool('memory_update', '修改一条已有记忆（需要先 memory_search 拿到 id）。', {
+      type: 'object',
+      properties: { id: { type: 'string' }, text: { type: 'string' } },
+      required: ['id'],
+      additionalProperties: false,
+    }, async (args, exec) => {
+      const runtime = manager.for(sessionOf(exec))
+      await runtime.load()
+      const record = runtime.store.get(String(args.id ?? ''))
+      if (!record) return { result: '没有这条记忆' }
+      const patch = {}
+      if (typeof args.text === 'string' && args.text.trim()) patch.text = args.text.trim().slice(0, 300)
+      await runtime.store.update(record.id, patch)
+      return { result: '已更新' }
+    }),
+  ]
+}
+
 function registerHttp(ctx, manager) {
   const runtime = manager.for ? manager.for('default') : manager
   if (runtime.__http) return
@@ -1419,6 +1527,13 @@ export function apply(ctx, rawConfig = {}) {
       }),
     'companion: state context',
   )
+
+  if (config.tools?.memory) {
+    ctx.effect(() => {
+      const disposers = buildMemoryTools(manager).map((definition) => ctx.tools.register(definition))
+      return () => disposers.forEach((dispose) => dispose())
+    }, 'companion: memory tools')
+  }
 
   ctx.on('agent/pre-step', async (payload, next) => {
     try {
