@@ -1,0 +1,8 @@
+﻿node_modules/
+storages/
+*.tmp
+.tmp/
+*.log
+*.bak-*
+last-injection.json
+last-user.json

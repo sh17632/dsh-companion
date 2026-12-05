@@ -1,0 +1,64 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { resolveConfig } from '../src/core/config.js'
+import { compose } from '../src/core/compose.js'
+import { createInitialState } from '../src/core/emotion.js'
+import { estimateTokens } from '../src/core/tokenize.js'
+
+const NOW = Date.parse('2026-12-05T12:00:00+08:00')
+const config = resolveConfig({ character: { id: 'test' } })
+
+function memory(id, text, kind, ageDays, importance = 0.5) {
+  const created = new Date(NOW - ageDays * 86_400_000).toISOString()
+  return { id, kind, text, createdAt: created, importance, entities: [] }
+}
+
+test('分区标题与状态块都会渲染', () => {
+  const state = createInitialState(config, NOW)
+  const { text } = compose({
+    state,
+    memories: [memory('a', '你怕吵', 'fact', 20), memory('b', '你们昨天聊了电影', 'episode', 1)],
+    config,
+    nowMs: NOW,
+  })
+
+  assert.match(text, /\[她记得\]/)
+  assert.match(text, /\[最近\]/)
+  assert.match(text, /\[她现在的状态\]/)
+  assert.match(text, /心情：/)
+})
+
+test('没有内容的区块不出现标题', () => {
+  const state = createInitialState(config, NOW)
+  const { text } = compose({ state, memories: [], config, nowMs: NOW })
+  assert.ok(!text.includes('[约定]'))
+  assert.ok(!text.includes('[她记得]'))
+})
+
+test('最近区块可配置为按时间正序', () => {
+  const timeConfig = resolveConfig({
+    character: { id: 'test' },
+    injection: {
+      sections: config.injection.sections.map((section) => section.id === 'recent' ? { ...section, order: 'time' } : section),
+    },
+  })
+  const state = createInitialState(timeConfig, NOW)
+  const { text } = compose({
+    state,
+    memories: [memory('later', '后来发生的事', 'episode', 1), memory('earlier', '先发生的事', 'episode', 3)],
+    config: timeConfig,
+    nowMs: NOW,
+  })
+  assert.ok(text.indexOf('先发生的事') < text.indexOf('后来发生的事'))
+})
+
+test('注入不超过配置预算', () => {
+  const state = createInitialState(config, NOW)
+  const many = Array.from({ length: 30 }, (_, index) =>
+    memory(`m${index}`, `第 ${index} 条记忆的内容写得长一点，用来把预算撑爆，确保截断逻辑真的生效`, 'fact', index),
+  )
+  const { text, tokens } = compose({ state, memories: many, config, nowMs: NOW })
+  assert.ok(tokens <= config.injection.maxTokens)
+  assert.ok(estimateTokens(text) <= config.injection.maxTokens)
+})

@@ -1,0 +1,1446 @@
+/**
+ * DSH 宿主插件入口：
+ *   - systemPrompt.context：每步注入记忆与情绪（required，不会被 includeRuntimeContext:false 抑制）
+ *   - agent/pre-step：检索并组装本轮注入文本
+ *   - session/event(assistant/message)：异步抽取、写记忆、更新情绪
+ *
+ * 这个文件只做接线，业务逻辑都在 core/ 与 adapters/，便于单测和替换。
+ */
+import os from 'node:os'
+import fs from 'node:fs/promises'
+import zlib from 'node:zlib'
+import path from 'node:path'
+
+import { resolveConfig } from '../core/config.js'
+import { createHeuristicExtractor } from '../core/extract.js'
+import { createLlmExtractor } from '../adapters/llm-extractor.js'
+import { createWriter, makeId, normalizeText } from '../core/memory-writer.js'
+import { retrieve } from '../core/retrieval.js'
+import { compose } from '../core/compose.js'
+import {
+  createInitialState,
+  decayState,
+  labelFor,
+  expressionFor,
+  moodTag,
+  step as emotionStep,
+} from '../core/emotion.js'
+import { parseTimeWindow } from '../core/time.js'
+import { createFileStore, readJson, writeJson } from '../adapters/file-store.js'
+import { createEmbeddingClient, createNullEmbedder } from '../adapters/embedding.js'
+import { createLlmAppraiser } from '../adapters/llm-appraiser.js'
+import {
+  applyFactChange,
+  defaultProfile,
+  detectPending,
+  initialsOf,
+  matchFacts,
+  normalizeProfile,
+  renderPersona,
+} from '../core/persona.js'
+
+export const name = 'companion'
+export const inject = ['systemPrompt', 'connection', 'llm']
+
+function textOf(message) {
+  if (!message) return ''
+  const content = message.content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((block) => {
+      if (typeof block === 'string') return block
+      if (block?.type === 'text') return block.text ?? ''
+      return ''
+    })
+    .filter(Boolean)
+    .join('\n')
+}
+
+function resolveRoot(config) {
+  if (config.store.root) return path.resolve(config.store.root)
+  const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+  return path.join(home, 'storages', 'companion')
+}
+
+const MEMORY_KINDS = new Set(['fact', 'episode', 'commitment', 'reflection'])
+const EMOTION_FIELDS = ['affection', 'trust', 'valence', 'arousal', 'dominance']
+
+/** 过滤掉 embedding 等内部字段，给界面用的公开视图。 */
+function publicRecord(record) {
+  return {
+    id: record.id,
+    kind: record.kind,
+    text: record.text,
+    importance: record.importance ?? 0.5,
+    mood: record.mood ?? null,
+    predicate: record.predicate ?? null,
+    entities: record.entities ?? [],
+    createdAt: record.createdAt,
+    validFrom: record.validFrom,
+    validTo: record.validTo ?? null,
+    useCount: record.useCount ?? 0,
+    lastUsedAt: record.lastUsedAt ?? null,
+    source: record.source ?? null,
+    pinned: record.pinned === true,
+    dueAt: record.dueAt ?? null,
+    initials: initialsOf(record.text),
+  }
+}
+
+function rpcOk(value) {
+  return { ok: true, value }
+}
+
+function rpcFail(code, message) {
+  return { ok: false, error: { code, message } }
+}
+
+class Runtime {
+  constructor(ctx, config) {
+    this.ctx = ctx
+    this.config = config
+    this.logger = ctx.logger ?? console
+    this.root = resolveRoot(config)
+    this.store = null
+    this.state = null
+    this.stateFile = null
+    this.embedder = null
+    this.extractor = null
+    this.writer = null
+    this.text = ''
+    this.turn = null
+    this.typing = new Map()
+    this.chain = Promise.resolve()
+  }
+
+  async load() {
+    if (this.state) return
+    const characterId = this.config.character.id
+    this.store = await createFileStore({
+      root: this.root,
+      characterId,
+      fileName: this.config.store.memoriesFile,
+      logger: this.logger,
+    })
+    this.stateFile = path.join(this.root, characterId, this.config.store.stateFile)
+    const now = Date.now()
+    const stored = await readJson(this.stateFile)
+    this.state = stored?.affection !== undefined
+      ? decayState(stored, this.config, now)
+      : createInitialState(this.config, now)
+    this.settingsPath = path.join(this.root, characterId, this.config.store.settingsFile)
+    const overrides = await readJson(this.settingsPath)
+    if (overrides?.messaging) Object.assign(this.config.messaging, overrides.messaging)
+    if (overrides?.rhythm) Object.assign(this.config.rhythm, overrides.rhythm)
+    const globalSettings = await readJson(path.join(this.root, 'global-settings.json'))
+    if (globalSettings?.embedding) Object.assign(this.config.embedding, globalSettings.embedding)
+    if (overrides?.embedding) Object.assign(this.config.embedding, overrides.embedding)
+    if (overrides?.memory) Object.assign(this.config.memory, overrides.memory)
+    if (overrides?.extraction?.strategy) this.config.extraction.strategy = overrides.extraction.strategy
+
+    this.complete = this.createComplete()
+    this.embedder = this.config.embedding.mode === 'external'
+      ? createEmbeddingClient(this.config, { logger: this.logger })
+      : createNullEmbedder()
+    this.extractor = this.createExtractor()
+    this.writer = createWriter({
+      config: this.config,
+      store: this.store,
+      embedder: this.embedder?.enabled ? this.embedder : null,
+    })
+    this.appraisalStore = await createFileStore({
+      root: this.root,
+      characterId,
+      fileName: this.config.store.appraisalsFile,
+      logger: this.logger,
+    })
+    await this.archiveOldRecords()
+
+    this.profilePath = path.join(this.root, characterId, 'character.json')
+    this.pendingPath = path.join(this.root, characterId, 'pending.json')
+    this.profile = normalizeProfile(await readJson(this.profilePath), this.config.character.name || '香雪')
+    this.pending = (await readJson(this.pendingPath)) ?? []
+    this.personaText = renderPersona(this.profile, {})
+    this.appraiser = createLlmAppraiser({
+      complete: this.complete,
+      config: this.config,
+      logger: this.logger,
+    })
+  }
+
+  /** 消息规则与节奏参数：保存到 settings.json，并立即影响注入。 */
+  async updateSettings(patch) {
+    await this.load()
+    const clampInt = (value, lo, hi, fallback) => {
+      if (value === '' || value === null || value === undefined) return fallback
+      const n = Math.round(Number(value))
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback
+    }
+    const clampNum = (value, lo, hi, fallback) => {
+      if (value === '' || value === null || value === undefined) return fallback
+      const n = Number(value)
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback
+    }
+
+    const messaging = { ...this.config.messaging, ...(patch?.messaging ?? {}) }
+    messaging.maxPartChars = clampInt(messaging.maxPartChars, 5, 50, 20)
+    messaging.maxParts = clampInt(messaging.maxParts, 1, 8, 4)
+    messaging.emojiChance = clampNum(messaging.emojiChance, 0, 1, 0.35)
+    messaging.noStageDirections = Boolean(messaging.noStageDirections)
+    if (Array.isArray(messaging.reluctantWords)) {
+      messaging.reluctantWords = messaging.reluctantWords.map(String).filter(Boolean).slice(0, 30)
+    }
+
+    const rhythm = { ...this.config.rhythm, ...(patch?.rhythm ?? {}) }
+    rhythm.enabled = Boolean(rhythm.enabled)
+    rhythm.readMinMs = clampInt(rhythm.readMinMs, 0, 30000, 2700)
+    rhythm.readCharMs = clampInt(rhythm.readCharMs, 0, 2000, 400)
+    rhythm.readAccelMs = clampInt(rhythm.readAccelMs, 0, 1000, 110)
+    rhythm.typingCharMs = clampInt(rhythm.typingCharMs, 20, 3000, 280)
+    rhythm.typingAccelMs = clampInt(rhythm.typingAccelMs, 0, 1000, 20)
+    rhythm.jitterMs = clampInt(rhythm.jitterMs, 0, 30000, 3800)
+    rhythm.earlySendMs = clampInt(rhythm.earlySendMs, 0, 300000, 30000)
+    rhythm.mergeMs = clampInt(rhythm.mergeMs, 0, 10000, 1800)
+    rhythm.preReplyDelay = Boolean(rhythm.preReplyDelay)
+    rhythm.maxDelayMs = clampInt(rhythm.maxDelayMs, 0, 60000, 12000)
+
+    this.config.messaging = messaging
+    this.config.rhythm = rhythm
+    const embedding = { ...this.config.embedding, ...(patch?.embedding ?? {}) }
+    if (typeof embedding.url === 'string') embedding.url = embedding.url.trim().slice(0, 300)
+    if (typeof embedding.model === 'string') embedding.model = embedding.model.trim().slice(0, 120)
+    embedding.mode = embedding.mode === 'external' ? 'external' : 'off'
+    embedding.dimensions = clampInt(embedding.dimensions, 8, 8192, 1024)
+
+    const memory = { ...this.config.memory, ...(patch?.memory ?? {}) }
+    memory.retentionEnabled = Boolean(memory.retentionEnabled)
+    memory.consolidateEnabled = Boolean(memory.consolidateEnabled)
+    memory.retentionDays = clampInt(memory.retentionDays, 1, 3650, 365)
+    memory.consolidateDays = clampInt(memory.consolidateDays, 1, 365, 7)
+    memory.minImportance = clampNum(memory.minImportance, 0, 1, 0.45)
+
+    const strategy = ['heuristic', 'llm', 'hybrid'].includes(patch?.extraction?.strategy)
+      ? patch.extraction.strategy
+      : this.config.extraction.strategy
+
+    this.config.messaging = messaging
+    this.config.rhythm = rhythm
+    this.config.embedding = embedding
+    this.config.memory = memory
+    this.config.extraction.strategy = strategy
+
+    this.embedder = embedding.mode === 'external'
+      ? createEmbeddingClient(this.config, { logger: this.logger })
+      : createNullEmbedder()
+    this.writer = createWriter({
+      config: this.config,
+      store: this.store,
+      embedder: this.embedder?.enabled ? this.embedder : null,
+    })
+    this.extractor = this.createExtractor()
+
+    await writeJson(this.settingsPath, {
+      messaging,
+      rhythm,
+      embedding,
+      memory,
+      extraction: { strategy },
+    })
+    return { messaging, rhythm, embedding, memory, extraction: { strategy } }
+
+  }
+
+  async saveProfile() {
+    await writeJson(this.profilePath, this.profile)
+    this.personaText = renderPersona(this.profile, {})
+  }
+
+  publicProfile() {
+    return {
+      ...this.profile,
+      facts: (this.profile.facts ?? []).map((fact) => ({
+        ...fact,
+        initials: initialsOf(`${fact.text} ${(fact.keys ?? []).join(' ')}`),
+      })),
+    }
+  }
+
+  async personaGet() {
+    await this.load()
+    return {
+      profile: this.publicProfile(),
+      pending: this.pending,
+      preview: renderPersona(this.profile, {}),
+    }
+  }
+
+  async personaUpdate(patch) {
+    await this.load()
+    const next = { ...this.profile }
+    for (const field of ['name', 'playerName', 'persona', 'brief']) {
+      if (typeof patch?.[field] === 'string') next[field] = patch[field].slice(0, 4000)
+    }
+    if (['female', 'male', 'neutral'].includes(patch?.gender)) next.gender = patch.gender
+    if (patch?.voice && typeof patch.voice === 'object') {
+      next.voice = normalizeProfile({ voice: patch.voice }, next.name).voice
+    }
+    this.profile = next
+    await this.saveProfile()
+    return this.personaGet()
+  }
+
+  async factsAdd(input) {
+    await this.load()
+    const text = String(input?.text ?? '').trim()
+    if (!text) throw new Error('empty fact')
+    this.profile = {
+      ...this.profile,
+      facts: [...this.profile.facts, {
+        id: makeId('f'),
+        text: text.slice(0, 300),
+        keys: Array.isArray(input.keys) ? input.keys.map(String).filter(Boolean).slice(0, 12) : [],
+        who: input.who === 'you' ? 'you' : 'her',
+        enabled: true,
+        createdAt: new Date().toISOString(),
+      }],
+    }
+    await this.saveProfile()
+    return this.personaGet()
+  }
+
+  async factsUpdate(input) {
+    await this.load()
+    this.profile = {
+      ...this.profile,
+      facts: this.profile.facts.map((fact) => (fact.id !== input?.id ? fact : {
+        ...fact,
+        text: typeof input.text === 'string' && input.text.trim() ? input.text.trim().slice(0, 300) : fact.text,
+        keys: Array.isArray(input.keys) ? input.keys.map(String).filter(Boolean).slice(0, 12) : fact.keys,
+        who: input.who === 'you' ? 'you' : input.who === 'her' ? 'her' : fact.who,
+        enabled: typeof input.enabled === 'boolean' ? input.enabled : fact.enabled,
+      })),
+    }
+    await this.saveProfile()
+    return this.personaGet()
+  }
+
+  async factsRemove(input) {
+    await this.load()
+    this.profile = { ...this.profile, facts: this.profile.facts.filter((fact) => fact.id !== input?.id) }
+    await this.saveProfile()
+    return this.personaGet()
+  }
+
+  async personaPreview(input) {
+    await this.load()
+    const text = String(input?.text ?? '').trim()
+    const matched = text ? matchFacts(this.profile, text) : undefined
+    return {
+      text: renderPersona(this.profile, matched ? { matched } : {}),
+      matched: (matched ?? []).map((fact) => fact.id),
+    }
+  }
+
+  async personaMatch(input) {
+    await this.load()
+    const text = String(input?.text ?? '').trim()
+    return {
+      facts: matchFacts(this.profile, text).map((fact) => ({ ...fact, initials: initialsOf(fact.text) })),
+    }
+  }
+
+  async pendingAccept(input) {
+    await this.load()
+    const item = this.pending.find((pending) => pending.id === input?.id)
+    if (!item) throw new Error('pending not found')
+    this.profile = applyFactChange(this.profile, {
+      text: item.text,
+      keys: item.keys,
+      who: item.who,
+      replaces: item.replaces,
+    })
+    this.pending = this.pending.filter((pending) => pending.id !== input.id)
+    await this.saveProfile()
+    await writeJson(this.pendingPath, this.pending)
+    return this.personaGet()
+  }
+
+  async pendingReject(input) {
+    await this.load()
+    this.pending = this.pending.filter((pending) => pending.id !== input?.id)
+    await writeJson(this.pendingPath, this.pending)
+    return this.personaGet()
+  }
+
+  async personaSuggest() {
+    await this.load()
+    if (!this.complete) throw new Error('llm unavailable')
+    const prompt = [
+      '人设原文：' + (this.profile.persona || '（空）'),
+      '人设基调：' + (this.profile.brief || '（空）'),
+      '',
+      '请补全，只输出 JSON：',
+      '{"brief":"性格与说话方式，2-3 句","facts":[{"text":"一条关于她的小设定","keys":["关键词"]}]}',
+    ].join('\n')
+    const raw = await this.complete({
+      system: '你是人设编辑助手，只输出 JSON。',
+      user: prompt,
+      maxTokens: 400,
+      timeoutMs: 15000,
+    })
+    const start = raw.indexOf('{')
+    const end = raw.lastIndexOf('}')
+    let data = {}
+    try {
+      data = start >= 0 && end > start ? JSON.parse(raw.slice(start, end + 1)) : {}
+    } catch {
+      data = {}
+    }
+    return {
+      brief: typeof data.brief === 'string' ? data.brief : '',
+      facts: Array.isArray(data.facts)
+        ? data.facts
+            .slice(0, 5)
+            .map((fact) => ({ text: String(fact?.text ?? ''), keys: Array.isArray(fact?.keys) ? fact.keys.map(String) : [] }))
+            .filter((fact) => fact.text)
+        : [],
+    }
+  }
+
+  /** 用宿主 llm 做一次一次性补全；不可用时返回 null。 */
+  createExtractor() {
+    const strategy = this.config.extraction.strategy
+    if (strategy === 'heuristic') return createHeuristicExtractor(this.config)
+    const prompt = this.config.extraction.llm?.prompt
+    if (!prompt || !this.complete) {
+      this.logger?.warn?.('[companion] llm extraction unavailable, falling back to heuristic')
+      return createHeuristicExtractor(this.config)
+    }
+    const heuristic = createHeuristicExtractor(this.config)
+    const llm = createLlmExtractor({
+      chat: async (messages) => {
+        const system = messages.find((message) => message.role === 'system')?.content
+        const user = messages.filter((message) => message.role !== 'system').map((message) => message.content).join('\n\n')
+        return this.complete({ system, user, maxTokens: 400, timeoutMs: 15000 })
+      },
+      config: this.config,
+      logger: this.logger,
+    })
+    if (strategy === 'llm') {
+      return { extract: (input) => llm.extract(input).catch(() => heuristic.extract(input)) }
+    }
+    return {
+      async extract(input) {
+        const fallback = heuristic.extract(input)
+        try {
+          const result = await llm.extract(input)
+          return {
+            facts: (result.facts ?? []).slice(0, this.config.extraction.maxFacts),
+            commitments: (result.commitments ?? []).slice(0, this.config.extraction.maxCommitments),
+            episodes: result.episodes ?? [],
+            appraisal: result.appraisal ?? fallback.appraisal,
+          }
+        } catch {
+          return fallback
+        }
+      },
+    }
+  }
+
+  async archiveOldRecords() {
+    const cfg = this.config.memory
+    if (!cfg?.retentionEnabled) return
+    const cutoff = Date.now() - cfg.retentionDays * 86_400_000
+    let changed = 0
+    for (const record of this.store.all()) {
+      if (record.validTo || record.pinned || record.kind === 'commitment') continue
+      if (Date.parse(record.createdAt) >= cutoff) continue
+      if ((record.importance ?? 0.5) >= cfg.minImportance) continue
+      await this.store.update(record.id, { validTo: new Date().toISOString() })
+      changed += 1
+    }
+    if (changed > 0) this.logger?.info?.(`[companion] archived ${changed} old memories`)
+  }
+
+
+  async embeddingDiscover() {
+    const hosts = [
+      'http://127.0.0.1:1235',
+      'http://127.0.0.1:11434',
+      'http://127.0.0.1:1234',
+      'http://127.0.0.1:8080',
+      'http://127.0.0.1:8000',
+    ]
+    const results = await Promise.all(hosts.map(async (url) => {
+      try {
+        const response = await fetch(url + '/v1/models', { signal: AbortSignal.timeout(900) })
+        if (!response.ok) return []
+        const body = await response.json()
+        const models = (body?.data ?? []).map((item) => item?.id).filter(Boolean).slice(0, 3)
+        const found = []
+        for (const model of models) {
+          try {
+            const result = await fetch(url + '/v1/embeddings', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ model, input: ['测试'] }),
+              signal: AbortSignal.timeout(1800),
+            })
+            if (!result.ok) continue
+            const payload = await result.json()
+            const dim = payload?.data?.[0]?.embedding?.length
+            if (Number.isInteger(dim) && dim > 0) {
+              found.push({ url, model, dim })
+              break
+            }
+          } catch {
+            // 尝试下一个模型
+          }
+        }
+        return found
+      } catch {
+        return []
+      }
+    }))
+    return { found: results.flat() }
+  }
+
+
+  async setGlobalEmbedding(input) {
+    await this.load()
+    const embedding = { ...this.config.embedding, ...(input ?? {}) }
+    await writeJson(path.join(this.root, 'global-settings.json'), { embedding })
+    return { embedding }
+  }
+
+  async embeddingProbe(input) {
+    await this.load()
+    const merged = { ...this.config.embedding, ...(input ?? {}), mode: 'external' }
+    if (!merged.url) return { ok: false, reason: '缺少地址' }
+    const client = createEmbeddingClient({ embedding: merged }, { logger: this.logger })
+    return client.probe()
+  }
+
+  async embeddingBackfill({ limit = 200 } = {}) {
+    await this.load()
+    await this.store.sync?.()
+    if (!this.embedder?.enabled) return { ok: false, reason: 'embedding off', embedded: 0 }
+    const pending = this.store.all().filter((record) => !Array.isArray(record.embedding)).slice(0, limit)
+    let done = 0
+    for (const record of pending) {
+      try {
+        const [vector] = await this.embedder.embed([record.text])
+        await this.store.update(record.id, { embedding: vector })
+        done += 1
+      } catch (error) {
+        return { ok: false, reason: error?.message ?? String(error), embedded: done }
+      }
+    }
+    const remaining = this.store.all().filter((record) => !Array.isArray(record.embedding)).length
+    return { ok: true, embedded: done, remaining }
+  }
+
+
+  async embeddingReembed({ limit = 500 } = {}) {
+    await this.load()
+    await this.store.sync?.()
+    if (!this.embedder?.enabled) return { ok: false, reason: 'embedding off', embedded: 0 }
+    const records = this.store.all().slice(0, limit)
+    let done = 0
+    for (const record of records) {
+      try {
+        const [vector] = await this.embedder.embed([record.text])
+        await this.store.update(record.id, { embedding: vector })
+        done += 1
+      } catch (error) {
+        return { ok: false, reason: error?.message ?? String(error), embedded: done }
+      }
+    }
+    return { ok: true, embedded: done, total: records.length }
+  }
+
+  async memoryConsolidate(input) {
+    await this.load()
+    const span = Number(input?.days) > 0 ? Number(input.days) : this.config.memory.consolidateDays
+    const cutoff = Date.now() - span * 86_400_000
+    const episodes = this.store.all()
+      .filter((record) => record.kind === 'episode' && !record.validTo && Date.parse(record.createdAt) >= cutoff)
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    if (episodes.length === 0) return { ok: false, reason: '这段时间没有事件' }
+    let text = ''
+    if (this.complete) {
+      try {
+        text = await this.complete({
+          system: '你是记忆整理器。把事件归纳成一段第三人称回忆，80 字以内，不要列表。',
+          user: episodes.map((record) => `- ${record.text}`).join('\n'),
+          maxTokens: 200,
+          timeoutMs: 15000,
+        })
+      } catch {
+        text = ''
+      }
+    }
+    if (!text.trim()) text = `这段时间：${episodes.slice(-5).map((record) => record.text).join('；')}`
+    const value = text.trim().slice(0, 200)
+    await this.writer.write([{ kind: 'reflection', text: value, importance: 0.8, source: { consolidated: episodes.length } }])
+    return { ok: true, text: value, from: episodes.length }
+  }
+
+  async syncIdentity(extracted) {
+    if (!this.config.identity?.syncPlayerName) return
+    const name = (extracted.facts ?? []).find((fact) => fact.predicate === 'name')
+    const value = String(name?.value ?? '').trim()
+    if (!value || value === this.profile.playerName) return
+    this.profile = { ...this.profile, playerName: value }
+    await this.saveProfile()
+  }
+
+  createComplete() {
+    const llm = this.ctx.get?.('llm')
+    if (!llm?.stream) return null
+    const cfg = this.config.appraisal
+    return async ({ system, user, maxTokens, timeoutMs }) => {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs ?? 8000)
+      let text = ''
+      try {
+        for await (const chunk of llm.stream({
+          provider: cfg.provider,
+          model: cfg.model,
+          system,
+          messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
+          maxTokens,
+          signal: controller.signal,
+        })) {
+          if (chunk?.type === 'text-delta') text += chunk.text ?? ''
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+      return text
+    }
+  }
+
+  async beforeStep(payload) {
+    await this.load()
+    const messages = payload?.messages ?? []
+    const userText = textOf(messages[messages.length - 1])
+    if (!userText) return
+    void writeJson(path.join(this.root, this.config.character.id, 'last-user.json'), {
+      at: new Date().toISOString(),
+      text: userText,
+    }).catch(() => {})
+
+    // 磁盘可能被离线脚本改过，先对齐再检索
+    await this.store.sync?.()
+
+    const now = Date.now()
+    this.state = decayState(this.state, this.config, now)
+
+    // 回复前停顿：模拟她读完你这句话的时间（DSH 会显示正在运行/停止生成）
+    if (this.config.rhythm?.preReplyDelay) {
+      const cfg = this.config.rhythm
+      const readMs = Math.max(cfg.readMinMs, userText.length * Math.max(0, cfg.readCharMs - cfg.readAccelMs))
+      const delay = Math.min(cfg.maxDelayMs, readMs + Math.floor(Math.random() * cfg.jitterMs))
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+
+    const matched = matchFacts(this.profile, userText)
+    this.personaText = renderPersona(this.profile, matched.length > 0 ? { matched } : {})
+
+    let queryVector = null
+    if (this.embedder?.enabled) {
+      try {
+        const [vector] = await this.embedder.embed([userText])
+        queryVector = vector ?? null
+      } catch (error) {
+        this.logger?.warn?.(`[companion] embedding unavailable: ${error.message}`)
+      }
+    }
+
+    const window = parseTimeWindow(userText, now)
+    const result = retrieve({
+      query: userText,
+      records: this.store.all(),
+      config: this.config,
+      nowMs: now,
+      queryVector,
+      window,
+      state: this.state,
+    })
+    const composed = compose({
+      state: this.state,
+      memories: result.selected,
+      config: this.config,
+      nowMs: now,
+    })
+
+    this.text = composed.text
+    this.typing.set(String(payload?.agent?.id ?? 'unknown'), Date.now())
+    for (const [key, at] of this.typing) {
+      if (Date.now() - at > 60000) this.typing.delete(key)
+    }
+    this.turn = {
+      userText,
+      sessionId: payload?.agent?.id ?? null,
+      turn: payload?.turn ?? null,
+      at: now,
+    }
+    // 最近一次注入落盘，便于核对规则是否真的进了提示词
+    void writeJson(path.join(this.root, this.config.character.id, 'last-injection.json'), {
+      at: new Date(now).toISOString(),
+      tokens: composed.tokens,
+      text: composed.text,
+    }).catch(() => {})
+
+    // 使用计数用于后续排序；失败不影响本轮
+    const usedIds = result.selected.map((candidate) => candidate.record?.id).filter(Boolean)
+    if (usedIds.length > 0 && this.store) {
+      this.enqueue(async () => {
+        for (const id of usedIds) {
+          const record = this.store.get(id)
+          if (!record) continue
+          await this.store.update(id, {
+            useCount: (record.useCount ?? 0) + 1,
+            lastUsedAt: new Date(now).toISOString(),
+          })
+        }
+      })
+    }
+  }
+
+  afterAssistant(event) {
+    const assistantText = textOf(event?.data?.message)
+    const turn = this.turn
+    this.turn = null
+    if (turn?.sessionId) this.typing.delete(String(turn.sessionId))
+    if (!turn || !assistantText) return
+
+    this.enqueue(async () => {
+      await this.load()
+      const now = Date.now()
+      const extracted = await this.extractor.extract({
+        userText: turn.userText,
+        assistantText,
+        context: assistantText,
+      })
+
+      await this.syncIdentity(extracted)
+
+      // 待确认的设定更新（保守规则：同关键词 + 换新措辞）
+      const candidatesPending = detectPending(this.profile, turn.userText)
+      if (candidatesPending.length > 0) {
+        const items = candidatesPending.map((item) => ({
+          ...item,
+          id: makeId('pend'),
+          at: new Date(now).toISOString(),
+        }))
+        this.pending = [...this.pending, ...items].slice(-50)
+        await writeJson(this.pendingPath, this.pending)
+      }
+
+      // 评价：LLM 优先，失败或没给出增量时回落到规则
+      let appraisal = extracted.appraisal
+      if (this.appraiser) {
+        try {
+          const llmAppraisal = await this.appraiser.appraise({
+            userText: turn.userText,
+            assistantText,
+            state: this.state,
+          })
+          if (llmAppraisal) appraisal = llmAppraisal
+        } catch (error) {
+          this.logger?.warn?.(`[companion] llm appraisal failed: ${error?.message ?? error}`)
+        }
+      }
+
+      // 敷衍（随便/行吧/都行）是硬规则：即使 LLM 评价成功也要叠加
+      if (extracted.appraisal?.id === 'reluctant') {
+        const base = appraisal ?? { id: 'reluctant', delta: {}, reason: '敷衍' }
+        const delta = { ...(base.delta ?? {}) }
+        for (const [field, value] of Object.entries(extracted.appraisal.delta ?? {})) {
+          delta[field] = (delta[field] ?? 0) + value
+        }
+        appraisal = { ...base, delta, reason: '敷衍（她说随便/行吧）' }
+      }
+
+      const mood = moodTag(this.state)
+      const candidates = [
+        ...(extracted.facts ?? []),
+        ...(extracted.commitments ?? []),
+        ...(extracted.episodes ?? []),
+      ].map((candidate) => ({
+        ...candidate,
+        mood,
+        source: { session: turn.sessionId, turn: turn.turn },
+      }))
+
+      if (candidates.length > 0) {
+        const stats = await this.writer.write(candidates)
+        if (this.config.debug) {
+          this.logger?.info?.(
+            `[companion] memories +${stats.added.length} merged ${stats.merged.length} superseded ${stats.superseded.length}`,
+          )
+        }
+      }
+
+      if (appraisal?.delta) {
+        this.state = emotionStep(this.state, appraisal.delta, this.config, now)
+        await writeJson(this.stateFile, this.state)
+
+        if (this.appraisalStore) {
+          await this.appraisalStore.append({
+            id: makeId('apr'),
+            at: new Date(now).toISOString(),
+            source: appraisal.id ?? 'unknown',
+            reason: appraisal.reason ?? '',
+            delta: appraisal.delta,
+            state: {
+              affection: this.state.affection,
+              trust: this.state.trust,
+              valence: this.state.valence,
+              arousal: this.state.arousal,
+              dominance: this.state.dominance,
+            },
+            session: turn.sessionId ?? null,
+          })
+        }
+      }
+    })
+  }
+
+
+  async characterList() {
+    await this.load()
+    let ids = []
+    try {
+      const entries = await fs.readdir(this.root, { withFileTypes: true })
+      ids = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.')).map((entry) => entry.name)
+    } catch {
+      ids = []
+    }
+    return { current: this.config.character.id, list: ids }
+  }
+
+  async characterSwitch(input) {
+    const id = String(input?.id ?? '').trim()
+    if (!id) throw new Error('character id required')
+    if (id === this.config.character.id) return this.characterList()
+    this.config.character.id = id
+    this.state = null
+    this.store = null
+    this.profile = null
+    this.pending = []
+    this.text = ''
+    await this.load()
+    return this.characterList()
+  }
+
+
+  async memoryExport() {
+    await this.load()
+    const records = this.store.all()
+    const body = records.map((record) => JSON.stringify(record)).join('\n')
+    return { count: records.length, jsonl: records.length > 0 ? body + '\n' : '' }
+  }
+
+  async memoryImport(input) {
+    await this.load()
+    const jsonl = String(input?.jsonl ?? '')
+    const mode = input?.mode === 'replace' ? 'replace' : 'merge'
+    const lines = jsonl.split(/\r?\n/).filter(Boolean)
+    if (lines.length === 0) throw new Error('empty import')
+    if (lines.length > 5000) throw new Error('too many records (max 5000)')
+
+    const rows = []
+    for (const line of lines) {
+      let raw
+      try {
+        raw = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const text = String(raw?.text ?? '').trim()
+      if (!text) continue
+      rows.push({
+        ...raw,
+        kind: MEMORY_KINDS.has(raw?.kind) ? raw.kind : 'fact',
+        text: text.slice(0, 300),
+        characterId: this.config.character.id,
+      })
+    }
+
+    if (mode === 'replace') {
+      for (const record of [...this.store.all()]) await this.store.remove(record.id)
+    }
+
+    const existing = new Set(this.store.all().filter((record) => !record.validTo).map((record) => record.text))
+    let added = 0
+    let skipped = 0
+    for (const row of rows) {
+      if (existing.has(row.text)) {
+        skipped += 1
+        continue
+      }
+      await this.store.append({
+        ...row,
+        id: makeId('mem'),
+        createdAt: row.createdAt ?? new Date().toISOString(),
+        validFrom: row.validFrom ?? row.createdAt ?? new Date().toISOString(),
+        validTo: row.validTo ?? null,
+        useCount: row.useCount ?? 0,
+        pinned: row.pinned === true,
+      })
+      existing.add(row.text)
+      added += 1
+    }
+    return { added, skipped, total: this.store.all().length, mode }
+  }
+
+  async snapshot() {
+    await this.load()
+    const memories = this.store.all().map(publicRecord)
+    const counts = {}
+    for (const record of memories) counts[record.kind] = (counts[record.kind] ?? 0) + 1
+    const appraisals = this.appraisalStore
+      ? [...this.appraisalStore.all()].slice(-50).reverse()
+      : []
+    return {
+      characterId: this.config.character.id,
+      root: this.root,
+      state: this.state,
+      memories,
+      counts,
+      appraisals,
+      typing: [...this.typing.keys()],
+      settings: {
+        messaging: this.config.messaging,
+        rhythm: this.config.rhythm,
+        embedding: this.config.embedding,
+        memory: this.config.memory,
+        extraction: { strategy: this.config.extraction.strategy },
+      },
+      label: labelFor(this.state, this.config).label,
+      expression: expressionFor(this.state, this.config),
+    }
+  }
+
+  async addMemory(input) {
+    await this.load()
+    const kind = MEMORY_KINDS.has(input?.kind) ? input.kind : 'fact'
+    const text = String(input?.text ?? '').trim()
+    if (!text) throw new Error('empty memory text')
+    const importance = Number(input?.importance)
+    const stats = await this.writer.write([{
+      kind,
+      text,
+      entities: [],
+      predicate: null,
+      value: null,
+      importance: Number.isFinite(importance) ? importance : 0.6,
+      source: { manual: true },
+    }])
+    return { added: stats.added.map(publicRecord), merged: stats.merged }
+  }
+
+  async updateMemory(input) {
+    await this.load()
+    const record = this.store.get(String(input?.id ?? ''))
+    if (!record) throw new Error('memory not found')
+
+    const patch = {}
+    if (typeof input.text === 'string') {
+      const text = normalizeText(input.text)
+      if (text) patch.text = text.slice(0, 200)
+    }
+    if (Number.isFinite(Number(input.importance))) {
+      patch.importance = Math.min(1, Math.max(0, Number(input.importance)))
+    }
+    if (MEMORY_KINDS.has(input.kind)) patch.kind = input.kind
+    if (input.enabled === false) patch.validTo = new Date().toISOString()
+    if (input.enabled === true) patch.validTo = null
+    if (typeof input.pinned === 'boolean') patch.pinned = input.pinned
+    if (typeof input.dueAt === 'string' && input.dueAt) patch.dueAt = input.dueAt
+    if (input.dueAt === null) patch.dueAt = null
+
+    await this.store.update(record.id, patch)
+    return publicRecord(this.store.get(record.id))
+  }
+
+  async removeMemory(input) {
+    await this.load()
+    const removed = await this.store.remove(String(input?.id ?? ''))
+    if (!removed) throw new Error('memory not found')
+    return { removed: input.id }
+  }
+
+  async setEmotion(input) {
+    await this.load()
+    const ranges = this.config.emotion.ranges
+    const next = { ...this.state }
+    for (const field of EMOTION_FIELDS) {
+      const value = Number(input?.[field])
+      if (!Number.isFinite(value)) continue
+      next[field] = Math.min(ranges[field][1], Math.max(ranges[field][0], value))
+    }
+    next.updatedAt = new Date().toISOString()
+    this.state = next
+    await writeJson(this.stateFile, next)
+    return next
+  }
+
+  async resetEmotion() {
+    await this.load()
+    this.state = createInitialState(this.config, Date.now())
+    await writeJson(this.stateFile, this.state)
+    return this.state
+  }
+
+  enqueue(task) {
+    this.chain = this.chain
+      .then(task)
+      .catch((error) => this.logger?.warn?.(`[companion] background task failed: ${error?.message ?? error}`))
+  }
+}
+
+function createRpcHandler(runtime) {
+  return async (endpoint, payload) => {
+    try {
+      switch (endpoint) {
+        case 'snapshot':
+          return rpcOk(await runtime.snapshot())
+        case 'memory.add':
+          return rpcOk(await runtime.addMemory(payload ?? {}))
+        case 'memory.update':
+          return rpcOk(await runtime.updateMemory(payload ?? {}))
+        case 'memory.remove':
+          return rpcOk(await runtime.removeMemory(payload ?? {}))
+        case 'emotion.set':
+          return rpcOk(await runtime.setEmotion(payload ?? {}))
+        case 'emotion.reset':
+          return rpcOk(await runtime.resetEmotion())
+        case 'character.list':
+          return rpcOk(await runtime.characterList())
+        case 'character.switch':
+          return rpcOk(await runtime.characterSwitch(payload ?? {}))
+        case 'embedding.discover':
+          return rpcOk(await runtime.embeddingDiscover())
+        case 'embedding.globalSet':
+          return rpcOk(await runtime.setGlobalEmbedding(payload ?? {}))
+        case 'embedding.probe':
+          return rpcOk(await runtime.embeddingProbe(payload ?? {}))
+        case 'embedding.reembed':
+          return rpcOk(await runtime.embeddingReembed(payload ?? {}))
+        case 'embedding.backfill':
+          return rpcOk(await runtime.embeddingBackfill(payload ?? {}))
+        case 'memory.export':
+          return rpcOk(await runtime.memoryExport())
+        case 'memory.import':
+          return rpcOk(await runtime.memoryImport(payload ?? {}))
+        case 'memory.consolidate':
+          return rpcOk(await runtime.memoryConsolidate(payload ?? {}))
+        case 'typing.get':
+          return rpcOk({
+            typing: [...runtime.typing.entries()]
+              .filter(([, at]) => Date.now() - at < 15000)
+              .map(([id]) => id),
+          })
+        case 'settings.get':
+          return rpcOk({ messaging: runtime.config.messaging, rhythm: runtime.config.rhythm })
+        case 'settings.update':
+          return rpcOk(await runtime.updateSettings(payload ?? {}))
+        case 'persona.get':
+          return rpcOk(await runtime.personaGet())
+        case 'persona.update':
+          return rpcOk(await runtime.personaUpdate(payload ?? {}))
+        case 'persona.preview':
+          return rpcOk(await runtime.personaPreview(payload ?? {}))
+        case 'persona.match':
+          return rpcOk(await runtime.personaMatch(payload ?? {}))
+        case 'persona.suggest':
+          return rpcOk(await runtime.personaSuggest())
+        case 'facts.add':
+          return rpcOk(await runtime.factsAdd(payload ?? {}))
+        case 'facts.update':
+          return rpcOk(await runtime.factsUpdate(payload ?? {}))
+        case 'facts.remove':
+          return rpcOk(await runtime.factsRemove(payload ?? {}))
+        case 'pending.accept':
+          return rpcOk(await runtime.pendingAccept(payload ?? {}))
+        case 'pending.reject':
+          return rpcOk(await runtime.pendingReject(payload ?? {}))
+        default:
+          return rpcFail('not-found', `unknown endpoint: ${endpoint}`)
+      }
+    } catch (error) {
+      return rpcFail(error?.code ?? 'internal', error?.message ?? String(error))
+    }
+  }
+}
+
+const SHARED_RUNTIME = Symbol.for('dsh.companion.runtime')
+
+const HTTP_PATH = '/api/companion'
+
+/**
+ * 通过 connection.fetch 注册一条精确路由。
+ * 这里刻意不用 connection.rpc.handle：当前版本的 rpc 注册会直接访问
+ * owner.webServer，而 provider fiber 没有该依赖，必然抛错。
+ */
+/**
+ * 会话管理器：每个 DSH 会话一份独立运行时（记忆/情绪/人设/设置）。
+ * legacy 的 default 目录只作为模板，不参与新会话。
+ */
+function createManager(ctx, config) {
+  const baseRoot = resolveRoot(config)
+  const sessionsRoot = path.join(baseRoot, 'sessions')
+  const runtimes = new Map()
+
+  function forSession(sessionId) {
+    const id = String(sessionId || 'default')
+    let runtime = runtimes.get(id)
+    if (!runtime) {
+      const scoped = id === 'default'
+        ? config
+        : {
+            ...config,
+            character: { ...config.character, id },
+            store: { ...config.store, root: sessionsRoot },
+          }
+      runtime = new Runtime(ctx, scoped)
+      runtimes.set(id, runtime)
+    }
+    return runtime
+  }
+
+  function typingAll() {
+    const list = []
+    for (const runtime of runtimes.values()) {
+      for (const id of runtime.typing.keys()) list.push(id)
+    }
+    return list
+  }
+
+  async function memoryCount(sessionId) {
+    try {
+      const file = path.join(sessionsRoot, sessionId, config.store.memoriesFile)
+      const raw = await fs.readFile(file, 'utf8')
+      return raw.split(/\r?\n/).filter(Boolean).length
+    } catch {
+      return 0
+    }
+  }
+
+  async function listSessions() {
+    const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+    const root = path.join(home, 'sessions')
+    const results = []
+    let dirs = []
+    try {
+      dirs = await fs.readdir(root, { withFileTypes: true })
+    } catch {
+      return { sessions: [] }
+    }
+    for (const entry of dirs) {
+      if (!entry.isDirectory()) continue
+      const workspaceDir = path.join(root, entry.name)
+      let files = []
+      try {
+        files = (await fs.readdir(workspaceDir, { withFileTypes: true }))
+          .filter((item) => item.isDirectory() && item.name.startsWith('session-'))
+          .map((item) => item.name)
+      } catch {
+        continue
+      }
+      for (const id of files) {
+        const file = path.join(workspaceDir, id, 'session.v4.jsonl.zstd')
+        let stat
+        try {
+          stat = await fs.stat(file)
+        } catch {
+          continue
+        }
+        let head = ''
+        try {
+          const handle = await fs.open(file, 'r')
+          const buffer = Buffer.alloc(Math.min(stat.size, 512 * 1024))
+          await handle.read(buffer, 0, buffer.length, 0)
+          await handle.close()
+          const magic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
+          const starts = []
+          for (let index = 0; index < buffer.length - 3; index += 1) {
+            if (buffer[index] === 0x28 && buffer[index + 1] === 0xb5 && buffer[index + 2] === 0x2f && buffer[index + 3] === 0xfd) starts.push(index)
+          }
+          for (let index = 0; index < starts.length; index += 1) {
+            try {
+              head += zlib.zstdDecompressSync(buffer.subarray(starts[index], starts[index + 1] ?? buffer.length)).toString('utf8')
+            } catch {
+              // 帧不完整就跳过
+            }
+          }
+        } catch {
+          continue
+        }
+        if (!head.includes('"agentPreset":"companion"') && !head.includes('"agentPreset": "companion"')) continue
+        const titles = [...head.matchAll(/"title"\s*:\s*"([^"]{0,80})"/g)].map((match) => match[1])
+        const title = titles.length > 0 ? titles[titles.length - 1] : id.slice(0, 18)
+        results.push({
+          id,
+          title,
+          lastActive: stat.mtime.toISOString(),
+          memories: await memoryCount(id),
+          hasData: (await memoryCount(id)) > 0,
+        })
+      }
+    }
+    results.sort((a, b) => (a.lastActive < b.lastActive ? 1 : -1))
+    return { sessions: results.slice(0, 50) }
+  }
+
+  async function deleteSession(sessionId) {
+    const id = String(sessionId || '')
+    if (!id) throw new Error('sessionId required')
+    runtimes.delete(id)
+    await fs.rm(path.join(sessionsRoot, id), { recursive: true, force: true })
+    const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+    const sessionsHome = path.join(home, 'sessions')
+    let removed = 0
+    try {
+      for (const entry of await fs.readdir(sessionsHome, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue
+        const dir = path.join(sessionsHome, entry.name, id)
+        try {
+          await fs.access(dir)
+          await fs.rm(dir, { recursive: true, force: true })
+          removed += 1
+        } catch {
+          // 没有这个会话就跳过
+        }
+      }
+    } catch {
+      // sessions 目录不存在
+    }
+    return { id, removed }
+  }
+
+  async function exportBackup(sessionId) {
+    const id = String(sessionId || 'default')
+    const dir = path.join(sessionsRoot, id)
+    const files = {}
+    for (const name of ['memories.jsonl', 'state.json', 'settings.json', 'character.json', 'pending.json', 'appraisals.jsonl']) {
+      try {
+        files[name] = await fs.readFile(path.join(dir, name), 'utf8')
+      } catch {
+        // 缺文件就跳过
+      }
+    }
+    if (Object.keys(files).length === 0) throw new Error('这个会话还没有数据')
+    return { sessionId: id, at: new Date().toISOString(), files }
+  }
+
+  async function importBackup(input) {
+    const id = String(input?.sessionId || '')
+    if (!id) throw new Error('sessionId required')
+    const files = input?.files ?? {}
+    const dir = path.join(sessionsRoot, id)
+    await fs.mkdir(dir, { recursive: true })
+    let written = 0
+    for (const [name, content] of Object.entries(files)) {
+      if (!['memories.jsonl', 'state.json', 'settings.json', 'character.json', 'pending.json', 'appraisals.jsonl'].includes(name)) continue
+      await fs.writeFile(path.join(dir, name), String(content ?? ''), 'utf8')
+      written += 1
+    }
+    runtimes.delete(id)
+    return { sessionId: id, written }
+  }
+
+  async function migrate(sessionId) {
+    const id = String(sessionId || '')
+    if (!id || id === 'default') throw new Error('sessionId required')
+    const from = path.join(baseRoot, config.character.id)
+    const to = path.join(sessionsRoot, id)
+    await fs.mkdir(to, { recursive: true })
+    let copied = 0
+    for (const name of ['memories.jsonl', 'state.json', 'settings.json', 'character.json', 'pending.json', 'appraisals.jsonl']) {
+      try {
+        await fs.copyFile(path.join(from, name), path.join(to, name))
+        copied += 1
+      } catch (error) {
+        if (error?.code !== 'ENOENT') console.warn('[companion] migrate copy failed', name, error?.message)
+      }
+    }
+    if (copied === 0) throw new Error('模板为空：default 目录没有可复制的文件')
+    runtimes.delete(id)
+    return { copied, target: to }
+  }
+
+  async function reset(sessionId) {
+    const id = String(sessionId || '')
+    if (!id || id === 'default') throw new Error('sessionId required')
+    const dir = path.join(sessionsRoot, id)
+    const files = ['memories.jsonl', 'state.json', 'settings.json', 'character.json', 'pending.json', 'appraisals.jsonl']
+    for (const name of files) {
+      try {
+        await fs.rm(path.join(dir, name), { force: true })
+      } catch {
+        // 忽略
+      }
+    }
+    runtimes.delete(id)
+    return { cleared: id }
+  }
+
+  return {
+    for: forSession,
+    root: baseRoot,
+    config,
+    typingAll,
+    listSessions,
+    migrate,
+    reset,
+    deleteSession,
+    exportBackup,
+    importBackup,
+  }
+}
+
+
+function registerHttp(ctx, manager) {
+  const runtime = manager.for ? manager.for('default') : manager
+  if (runtime.__http) return
+  const connection = ctx.get('connection')
+  if (!connection?.fetch?.register) {
+    runtime.__httpError = 'connection.fetch unavailable'
+    return
+  }
+  const handler = async (endpoint, payload) => {
+    try {
+      return await dispatchRpc(endpoint, payload)
+    } catch (error) {
+      return rpcFail('error', error?.message ?? String(error))
+    }
+  }
+
+  const dispatchRpc = async (endpoint, payload) => {
+    if (manager.for) {
+      if (endpoint === 'sessions.list') return rpcOk(await manager.listSessions())
+      if (endpoint === 'sessions.migrate') return rpcOk(await manager.migrate(payload?.sessionId))
+      if (endpoint === 'sessions.delete') return rpcOk(await manager.deleteSession(payload?.sessionId))
+      if (endpoint === 'sessions.reset') return rpcOk(await manager.reset(payload?.sessionId))
+      if (endpoint === 'sessions.export') return rpcOk(await manager.exportBackup(payload?.sessionId))
+      if (endpoint === 'sessions.importBackup') return rpcOk(await manager.importBackup(payload ?? {}))
+      if (endpoint === 'typing.get') return rpcOk({ typing: manager.typingAll() })
+      return createRpcHandler(manager.for(payload?.sessionId))(endpoint, payload)
+    }
+    return createRpcHandler(manager)(endpoint, payload)
+  }
+  try {
+    ctx.effect(() => connection.fetch.register({
+      path: HTTP_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        let body = {}
+        try {
+          body = await request.json()
+        } catch {
+          body = {}
+        }
+        const result = await handler(String(body?.endpoint ?? ''), body?.payload ?? {})
+        return new Response(JSON.stringify(result), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    }), 'companion: http route')
+    runtime.__http = true
+    void writeJson(path.join(runtime.root, 'http-ready.json'), {
+      at: new Date().toISOString(),
+      path: HTTP_PATH,
+    }).catch(() => {})
+  } catch (error) {
+    runtime.__httpError = String(error?.message ?? error)
+    void writeJson(path.join(runtime.root, 'http-error.json'), {
+      at: new Date().toISOString(),
+      message: runtime.__httpError,
+      stack: String(error?.stack ?? '').slice(0, 1200),
+    }).catch(() => {})
+    ctx.logger?.warn?.(`[companion] http route failed: ${runtime.__httpError}`)
+  }
+}
+
+export function apply(ctx, rawConfig = {}) {
+  const config = resolveConfig(rawConfig)
+
+  // 宿主实例：拥有会话管理器与 HTTP 路由，不注入任何对话上下文
+  if (config.mode === 'host') {
+    const manager = createManager(ctx, config)
+    globalThis[SHARED_RUNTIME] = manager
+    void writeJson(path.join(manager.root, 'host-loaded.json'), {
+      at: new Date().toISOString(),
+      pid: process.pid,
+    }).catch(() => {})
+    registerHttp(ctx, manager)
+    return { runtime: manager.for('default'), manager, mode: 'host' }
+  }
+
+  // preset 实例：复用宿主的会话管理器，按会话注入
+  const shared = globalThis[SHARED_RUNTIME]
+  const manager = shared ?? createManager(ctx, config)
+  if (!shared) {
+    globalThis[SHARED_RUNTIME] = manager
+    registerHttp(ctx, manager)
+  }
+
+  const sessionIdOf = (context) => {
+    const agent = context?.agent
+    return String(agent?.session?.id ?? agent?.sessionId ?? context?.session?.id ?? context?.sessionId ?? agent?.id ?? 'default')
+  }
+
+  ctx.effect(() => ctx.systemPrompt.section({
+    name: 'companion/persona',
+    order: 0,
+    complete: true, // 插件接管人设：preset 里不再挂 dsh-persona
+    text: (context) => {
+      const runtime = manager.for(sessionIdOf(context))
+      return runtime.personaText
+        || renderPersona(runtime.profile ?? defaultProfile(config.character.name || '香雪'), {})
+    },
+  }), 'companion: persona')
+
+  ctx.effect(
+    () =>
+      ctx.systemPrompt.context({
+        name: 'companion/state',
+        order: config.injection.order,
+        required: true, // 角色扮演 preset 可能关闭可选上下文，记忆必须保留
+        text: (context) => manager.for(sessionIdOf(context)).text,
+      }),
+    'companion: state context',
+  )
+
+  ctx.on('agent/pre-step', async (payload, next) => {
+    try {
+      const sessionId = String(payload?.agent?.session?.id ?? payload?.agent?.sessionId ?? payload?.session?.id ?? payload?.agent?.id ?? 'default')
+      await manager.for(sessionId).beforeStep(payload)
+    } catch (error) {
+      ctx.logger?.warn?.(`[companion] pre-step failed: ${error?.message ?? error}`)
+    }
+    return next()
+  })
+
+  ctx.on('session/event', (session, event) => {
+    const sessionId = String(session?.id ?? session?.sessionId ?? 'default')
+    if (event?.type === 'user/message') {
+      void manager.for(sessionId).load().catch(() => {})
+      return
+    }
+    if (event?.type !== 'assistant/message') return
+    void Promise.resolve()
+      .then(() => manager.for(sessionId).afterAssistant(event))
+      .catch((error) => ctx.logger?.warn?.(`[companion] post-turn failed: ${error?.message ?? error}`))
+  })
+
+  return { runtime: manager.for('default'), manager }
+}

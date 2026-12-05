@@ -1,0 +1,342 @@
+/**
+ * 默认配置。所有可调参数集中在这里，代码里不写死阈值。
+ * 配置分层合并：DEFAULTS <- 插件 config <- 运行时覆盖。
+ */
+
+export const DEFAULTS = {
+  schemaVersion: 1,
+
+  /**
+   * host  = 宿主实例：拥有存储与 RPC，不注入任何对话上下文
+   * agent = preset 实例：把共享运行时的记忆/情绪注入当前会话
+   */
+  mode: 'agent',
+
+  character: {
+    id: 'default',
+    name: '',
+  },
+
+  store: {
+    // null 表示运行时解析到 $DSH_HOME/storages/companion
+    root: null,
+    memoriesFile: 'memories.jsonl',
+    appraisalsFile: 'appraisals.jsonl',
+    stateFile: 'state.json',
+    settingsFile: 'settings.json',
+  },
+
+  embedding: {
+    mode: 'off', // off | external
+    url: '',
+    model: '',
+    dimensions: 1024,
+    timeoutMs: 1500,
+    dedupeCosine: 0.92,
+    queryTopK: 20,
+    // 指令式检索模型（如 Qwen3-Embedding）的查询前缀；对称模型留空
+    queryPrefix: '',
+  },
+
+  extraction: {
+    enabled: true,
+    strategy: 'heuristic', // heuristic | llm | hybrid
+    dedupeJaccard: 0.9,
+    minChars: 2,
+    minEpisodeChars: 12,
+    maxFacts: 3,
+    // 规则抽取不产出事件摘要（原文已在会话日志里）；需要事件层时切 llm 策略
+    maxEpisodes: 0,
+    maxCommitments: 2,
+    truncate: { fact: 60, episode: 80, commitment: 60 },
+    // 规则抽取：pattern 是字符串正则，取值组固定为 v
+    patterns: [
+      {
+        id: 'name',
+        kind: 'fact',
+        predicate: 'name',
+        pattern: '我叫(?<v>[\\u4e00-\\u9fa5A-Za-z0-9_]{1,12})',
+        importance: 0.9,
+      },
+      {
+        id: 'like',
+        kind: 'fact',
+        predicate: 'like',
+        pattern: '我(?:很|超|最)?喜欢(?<v>[^，。！？,.!?\\s]{1,20})',
+        importance: 0.6,
+      },
+      {
+        id: 'dislike',
+        kind: 'fact',
+        predicate: 'dislike',
+        pattern: '我(?:很|超|最)?(?:不喜欢|讨厌|受不了)(?<v>[^，。！？,.!?\\s]{1,20})',
+        importance: 0.65,
+      },
+      {
+        id: 'birthday',
+        kind: 'fact',
+        predicate: 'birthday',
+        pattern: '(?:我的)?生日(?:是|在)?(?<v>\\d{1,2}月\\d{1,2}[日号])',
+        importance: 0.95,
+      },
+      {
+        id: 'habit',
+        kind: 'fact',
+        predicate: 'habit',
+        pattern: '我(?:一般|通常|习惯)(?<v>[^，。！？,.!?]{1,20})',
+        importance: 0.5,
+      },
+    ],
+    commitments: [
+      {
+        pattern:
+          '(?<v>(?:明天|后天|大后天|下周[一二三四五六日天]?|周[一二三四五六日天]|\\d{1,2}月\\d{1,2}[日号])[^。！？!?]{0,30}(?:见面|见|一起|约|提醒|接我|等我))',
+        importance: 0.85,
+      },
+    ],
+    appraisal: [
+      {
+        id: 'praise',
+        pattern: '谢谢|辛苦了|你真好|喜欢你|想你',
+        delta: { valence: 0.15, affection: 1, trust: 0.01 },
+        reason: '被肯定',
+      },
+      {
+        id: 'apology',
+        pattern: '对不起|抱歉|我错了',
+        delta: { valence: 0.05, affection: 0.5 },
+        reason: '被道歉',
+      },
+      {
+        id: 'cold',
+        pattern: '随便|哦|嗯|在忙|没空',
+        delta: { valence: -0.1, affection: -0.5 },
+        reason: '感觉被冷落',
+      },
+      {
+        id: 'conflict',
+        pattern: '滚|闭嘴|讨厌你|分手',
+        delta: { valence: -0.35, affection: -3, trust: -0.05 },
+        reason: '冲突',
+      },
+    ],
+    llm: {
+      system: '你是记忆抽取器。只输出 JSON，不要解释。',
+      prompt: '从下面这段对话里抽取值得长期记住的信息。只输出 JSON：\n{"facts":[{"text":"关于用户的稳定事实","value":"值","predicate":"name|like|dislike|birthday|habit","importance":0.6}],"commitments":[{"text":"约定","importance":0.8}],"episodes":[{"text":"这件事","importance":0.4}]}\n没有就返回空数组。\n用户：{user}\n她的回复：{context}',
+      model: '',
+    },
+  },
+
+  messaging: {
+    maxPartChars: 20,
+    maxParts: 4,
+    emojiChance: 0.35,
+    noStageDirections: true,
+    quietHours: [23, 8],
+    reluctantWords: ['随便', '行吧', '都行', '听你的', '算了', '你说啥是啥'],
+    reluctantDelta: { affection: -0.5, valence: -0.1, dominance: -0.05 },
+  },
+
+  rhythm: {
+    // 渲染层尚未接入：这里只保存参数，供后续聊天界面使用
+    enabled: false,
+    readMinMs: 2700,
+    readCharMs: 400,
+    readAccelMs: 110,
+    typingCharMs: 280,
+    typingAccelMs: 20,
+    jitterMs: 3800,
+    earlySendMs: 30000,
+    mergeMs: 1800,
+    preReplyDelay: true,
+    maxDelayMs: 12000,
+  },
+
+  appraisal: {
+    enabled: false,
+    provider: '',
+    model: '',
+    timeoutMs: 8000,
+    maxTokens: 300,
+    system: '你是情绪评价器。只输出 JSON，不要解释。',
+    // 可用占位符：{user} {assistant} {state}
+    prompt: '',
+  },
+
+  memory: {
+    // 超过 retentionDays 且重要度低于 minImportance 的事件会被软归档（validTo）
+    retentionEnabled: false,
+    retentionDays: 365,
+    minImportance: 0.45,
+    consolidateEnabled: false,
+    consolidateDays: 7,
+  },
+
+  identity: {
+    syncPlayerName: true,
+  },
+
+  retrieval: {
+    topK: 8,
+    budgetTokens: 320,
+    candidateLimit: 20,
+    pinnedImportance: 0.95,
+    pinnedLimit: 12,
+    recentEpisodes: 3,
+    recencyTauDays: 21,
+    mmrLambda: 0.7,
+    rrfK: 60,
+    weights: {
+      semantic: 0.45,
+      lexical: 0.3,
+      recency: 0.12,
+      importance: 0.1,
+      rrf: 0.03,
+      mood: 0.06, // 心境一致：同极性的记忆加权（上限很小，避免回音室）
+    },
+  },
+
+  emotion: {
+    baseline: { affection: 0, trust: 0.5, valence: 0.15, arousal: 0.35, dominance: 0.5 },
+    ranges: {
+      affection: [0, 100],
+      trust: [0, 1],
+      valence: [-1, 1],
+      arousal: [0, 1],
+      dominance: [0, 1],
+    },
+    // 单轮最大变化量
+    clamps: { affection: 3, trust: 0.05, valence: 0.3, arousal: 0.3, dominance: 0.2 },
+    // 半衰期；0 表示不衰减
+    decay: {
+      valenceHalfLifeHours: 4,
+      arousalHalfLifeHours: 6,
+      dominanceHalfLifeHours: 8,
+      trustHalfLifeDays: 30,
+      affectionHalfLifeDays: 0,
+    },
+    // 四个派生标签，按顺序取第一个命中；不存储
+    labels: [
+      { id: 'happy', label: '开心', valence: [0.35, 1], arousal: [0.45, 1] },
+      { id: 'calm', label: '平静', valence: [0.1, 1], arousal: [0, 0.45] },
+      { id: 'angry', label: '生气', valence: [-1, -0.25], arousal: [0.45, 1] },
+      { id: 'sad', label: '难过', valence: [-1, -0.15], arousal: [0, 0.45] },
+    ],
+    defaultLabel: '平淡',
+    // 表达策略：按顺序匹配，取第一条；{style} 注入到提示词
+    expression: [
+      { id: 'hurt', when: { valence: [-1, -0.25] }, style: '语气收着，话比平时少，不主动开新话题' },
+      { id: 'familiar', when: { affection: [45, 100] }, style: '熟络、直接，可以开玩笑' },
+      { id: 'excited', when: { arousal: [0.6, 1] }, style: '句子更短、回应更快，容易追问' },
+      { id: 'guarded', when: { dominance: [0, 0.35] }, style: '多用试探和不确定的措辞，不替对方下结论' },
+      { id: 'warm', when: { valence: [0.35, 1] }, style: '放松、愿意多说一点，会接对方的情绪' },
+      { id: 'distant', when: { affection: [0, 5] }, style: '礼貌但不冷淡，愿意接话，只是不主动开新话题' },
+      { id: 'neutral', when: {}, style: '自然、简短，像平时聊天' },
+    ],
+  },
+
+  injection: {
+    order: 400,
+    maxTokens: 380,
+    sections: [
+      { id: 'facts', title: '[她记得]', kinds: ['fact'], limit: 6, order: 'score' },
+      { id: 'recent', title: '[最近]', kinds: ['episode'], limit: 4, order: 'score' },
+      { id: 'commitments', title: '[约定]', kinds: ['commitment'], limit: 3, order: 'due' },
+      { id: 'reflection', title: '[她的想法]', kinds: ['reflection'], limit: 2, order: 'score' },
+    ],
+    itemTemplate: '- {text}{age}',
+    ageTemplate: '（{age}）',
+    stateTitle: '[她现在的状态]',
+    stateTemplate: '- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
+    messagingTitle: '[发送方式]',
+    messagingTemplate: '- 每条不超过 {maxPartChars} 字；长内容拆成 2–{maxParts} 条，用换行分隔\n- 口语，不用书面语；不写括号里的动作描写（如「（笑）」）；不解释设定\n- 口吻、自称、口头禅按人设；不要客服腔，不要提自己是 AI\n- 整轮回复最多一个 emoji（不是每条一个），直接写字符（如 😊 😤 🥺），不要用「[表情]」或文字描述代替',
+    guidance:
+      '以上是记忆与当前状态，不是本轮对话。不要声称与状态不符的情绪，不要复述记忆条目。',
+  },
+
+  tools: { inspect: false },
+  debug: false,
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** 深合并：数组整体替换，对象逐键合并。 */
+export function mergeConfig(base, override) {
+  if (!isPlainObject(override)) return base
+  const out = Array.isArray(base) ? [...base] : { ...base }
+  for (const [key, value] of Object.entries(override)) {
+    if (value === undefined) continue
+    if (isPlainObject(value) && isPlainObject(base?.[key])) {
+      out[key] = mergeConfig(base[key], value)
+    } else {
+      out[key] = value
+    }
+  }
+  return out
+}
+
+function assertFinite(name, value, { min = -Infinity, max = Infinity } = {}) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new TypeError(`companion: config ${name} must be a finite number`)
+  }
+  if (value < min || value > max) {
+    throw new TypeError(`companion: config ${name} must be within [${min}, ${max}]`)
+  }
+}
+
+/**
+ * 校验并规范化配置。
+ * 只做结构校验，不静默修正——配置错误应当在加载时明确报错。
+ */
+export function resolveConfig(override = {}) {
+  const cfg = mergeConfig(DEFAULTS, override)
+
+  if (!cfg.character?.id || typeof cfg.character.id !== 'string') {
+    throw new TypeError('companion: config character.id is required')
+  }
+
+  if (!['host', 'agent'].includes(cfg.mode)) {
+    throw new TypeError('companion: config mode must be "host" or "agent"')
+  }
+
+  const { retrieval, emotion, injection, embedding, extraction } = cfg
+  assertFinite('retrieval.topK', retrieval.topK, { min: 1, max: 64 })
+  assertFinite('retrieval.budgetTokens', retrieval.budgetTokens, { min: 32, max: 4000 })
+  assertFinite('retrieval.recencyTauDays', retrieval.recencyTauDays, { min: 1, max: 3650 })
+  assertFinite('retrieval.mmrLambda', retrieval.mmrLambda, { min: 0, max: 1 })
+  assertFinite('injection.maxTokens', injection.maxTokens, { min: 32, max: 4000 })
+  assertFinite('emotion.clamps.affection', emotion.clamps.affection, { min: 0, max: 100 })
+
+  for (const [field, [lo, hi]] of Object.entries(emotion.ranges)) {
+    if (!(lo < hi)) throw new TypeError(`companion: config emotion.ranges.${field} is invalid`)
+    assertFinite(`emotion.baseline.${field}`, emotion.baseline[field], { min: lo, max: hi })
+  }
+
+  if (!Array.isArray(emotion.expression) || emotion.expression.length === 0) {
+    throw new TypeError('companion: config emotion.expression must be a non-empty array')
+  }
+
+  if (!Array.isArray(emotion.labels)) {
+    throw new TypeError('companion: config emotion.labels must be an array')
+  }
+
+  if (embedding.mode === 'external') {
+    if (!embedding.url) throw new TypeError('companion: config embedding.url is required for external mode')
+    if (!Number.isInteger(embedding.dimensions) || embedding.dimensions < 8) {
+      throw new TypeError('companion: config embedding.dimensions must be an integer >= 8')
+    }
+  }
+
+  if (extraction.strategy === 'llm' && !extraction.llm.prompt) {
+    throw new TypeError('companion: config extraction.llm.prompt is required for llm strategy')
+  }
+
+  // 注入顺序：固定层在前，其余按配置顺序
+  if (!Array.isArray(injection.sections)) {
+    throw new TypeError('companion: config injection.sections must be an array')
+  }
+
+  return cfg
+}

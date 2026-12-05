@@ -1,0 +1,78 @@
+# 示例配置：把需要的字段写进 preset 的 companion 行即可，未写的用默认值。
+character:
+  id: xiangxue        # 记忆与情绪的作用域；换角色换这个 id
+  name: 香雪
+
+store:
+  root: null          # null = $DSH_HOME/storages/companion
+  memoriesFile: memories.jsonl
+  stateFile: state.json
+
+embedding:
+  mode: off           # off | external
+  # mode: external 时：
+  # url: http://127.0.0.1:8090
+  # model: bge-m3
+  # dimensions: 1024
+  # timeoutMs: 1500
+  # dedupeCosine: 0.92
+
+extraction:
+  enabled: true
+  strategy: heuristic # heuristic | llm
+  maxFacts: 3
+  maxCommitments: 2
+  # strategy: llm 时需要：
+  # llm:
+  #   system: '你是记忆抽取器，只输出 JSON。'
+  #   prompt: |
+  #     用户说：{user}
+  #     输出：{"facts":[…],"commitments":[…],"episodes":[…],"appraisal":{…}}
+
+retrieval:
+  topK: 8
+  budgetTokens: 320
+  recencyTauDays: 21
+  pinnedImportance: 0.8
+  weights:
+    semantic: 0.5
+    lexical: 0.15
+    recency: 0.22
+    importance: 0.08
+    rrf: 0.05
+
+emotion:
+  baseline:
+    valence: 0.15
+    arousal: 0.35
+    affection: 0
+    trust: 0.5
+  clamps:
+    affection: 3
+    trust: 0.05
+    valence: 0.3
+    arousal: 0.3
+  decay:
+    valenceHalfLifeHours: 4
+    arousalHalfLifeHours: 6
+    trustHalfLifeDays: 30
+    affectionHalfLifeDays: 0
+  stages:
+    - { id: acquaintance, label: 初识, from: 0, multiplier: 1.0, style: 礼貌、克制，不主动暧昧 }
+    - { id: friend, label: 朋友, from: 20, multiplier: 0.85, style: 放松，会开玩笑 }
+    - { id: close, label: 亲近, from: 40, multiplier: 0.72, style: 会关心，偶尔撒娇 }
+    - { id: ambiguous, label: 暧昧, from: 60, multiplier: 0.6, style: 试探、含蓄，留余地 }
+    - { id: lovers, label: 恋人, from: 80, multiplier: 0.5, style: 亲密，直接表达 }
+
+injection:
+  order: 400
+  maxTokens: 380
+  sections:
+    - { id: facts, title: '[她记得]', kinds: [fact], limit: 6, order: score }
+    - { id: recent, title: '[最近]', kinds: [episode], limit: 3, order: time }
+    - { id: commitments, title: '[约定]', kinds: [commitment], limit: 3, order: time }
+  itemTemplate: '- {text}{age}'
+  ageTemplate: '（{age}）'
+  stateTitle: '[她现在的状态]'
+  stateTemplate: '- 心情：{mood}\n- 关系：{stage}（好感 {affection}）\n- 表达：{style}'
+  guidance: 以上是记忆与当前状态，不是本轮对话。不要声称与状态不符的情绪，不要复述记忆条目。

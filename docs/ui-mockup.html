@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>dsh-companion · 面板草图</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1d212a;
+    --line: #2a2f3a;
+    --text: #e6e9ef;
+    --muted: #8b93a3;
+    --accent: #6ea8fe;
+    --accent-2: #f2a65a;
+    --ok: #64d2a0;
+    --bad: #f27a7a;
+    --violet: #b38af8;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app { display: grid; grid-template-columns: 1fr 380px; height: 100vh; }
+
+  /* ---------- 左：聊天 ---------- */
+  .chat { display: flex; flex-direction: column; min-width: 0; }
+  .topbar {
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 18px; border-bottom: 1px solid var(--line);
+  }
+  .avatar {
+    width: 28px; height: 28px; border-radius: 50%;
+    background: linear-gradient(140deg, #7c9cf5, #b38af8);
+    display: grid; place-items: center; font-size: 12px; font-weight: 600;
+  }
+  .title { font-weight: 600; }
+  .chip {
+    font-size: 11px; color: var(--muted); border: 1px solid var(--line);
+    border-radius: 999px; padding: 1px 8px;
+  }
+  .messages { flex: 1; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; overflow: hidden; }
+  .msg { max-width: 78%; padding: 10px 14px; border-radius: 12px; }
+  .msg.user { align-self: flex-end; background: #24304a; }
+  .msg.bot { align-self: flex-start; background: var(--panel-2); }
+
+  .recall {
+    margin-top: -4px; margin-left: 2px; width: 78%;
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    background: #14171d;
+  }
+  .recall-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 12px; font-size: 12px; color: var(--muted);
+    cursor: default;
+  }
+  .recall-head b { color: var(--text); font-weight: 600; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .recall-body { border-top: 1px solid var(--line); padding: 6px 0; }
+  .recall-row {
+    display: grid; grid-template-columns: 52px 1fr auto; gap: 8px;
+    padding: 5px 12px; align-items: baseline;
+  }
+  .kind {
+    font-size: 10px; text-align: center; border-radius: 4px; padding: 0 4px;
+    border: 1px solid var(--line); color: var(--muted);
+  }
+  .kind.fact { color: var(--accent); border-color: #33456b; }
+  .kind.episode { color: var(--violet); border-color: #453a66; }
+  .kind.commitment { color: var(--accent-2); border-color: #5a4630; }
+  .score { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .composer {
+    margin: 0 18px 16px; border: 1px solid var(--line); border-radius: 12px;
+    padding: 10px 12px; color: var(--muted); display: flex; justify-content: space-between;
+  }
+  .composer .send {
+    color: #0d1016; background: var(--accent); border-radius: 8px;
+    padding: 2px 12px; font-size: 12px; font-weight: 600;
+  }
+
+  /* ---------- 右：面板 ---------- */
+  .side {
+    border-left: 1px solid var(--line); background: #12151b;
+    padding: 16px; display: flex; flex-direction: column; gap: 14px; overflow: hidden;
+  }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .card h3 {
+    margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--muted);
+    letter-spacing: .04em;
+  }
+  .mood-row { display: flex; align-items: center; justify-content: space-between; }
+  .mood { font-size: 20px; font-weight: 600; }
+  .mood-sub { color: var(--muted); font-size: 11px; }
+
+  .affection { margin-top: 12px; }
+  .affection-head { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+  .track {
+    position: relative; height: 8px; border-radius: 999px; margin-top: 6px;
+    background: linear-gradient(90deg, #2a3350, #4a3a63, #6b3f5e);
+  }
+  .fill { position: absolute; inset: 0 auto 0 0; width: 62%; border-radius: 999px; background: linear-gradient(90deg, #6ea8fe, #b38af8); }
+  .ticks { display: flex; justify-content: space-between; margin-top: 4px; font-size: 10px; color: #6f7787; }
+
+  .bars { margin-top: 12px; display: grid; gap: 8px; }
+  .bar-row { display: grid; grid-template-columns: 56px 1fr 34px; gap: 8px; align-items: center; font-size: 11px; color: var(--muted); }
+  .bar { height: 5px; border-radius: 999px; background: #232833; overflow: hidden; }
+  .bar > i { display: block; height: 100%; border-radius: 999px; }
+
+  .search {
+    width: 100%; background: #10131a; border: 1px solid var(--line);
+    color: var(--muted); border-radius: 8px; padding: 6px 10px; font-size: 12px; margin-bottom: 10px;
+  }
+  .filters { display: flex; gap: 6px; margin-bottom: 10px; }
+  .filter { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+  .filter.on { color: var(--text); border-color: #3b4a6b; background: #1b2436; }
+
+  .mem { display: grid; grid-template-columns: 46px 1fr; gap: 8px; padding: 6px 0; border-top: 1px dashed #232833; }
+  .mem:first-of-type { border-top: 0; }
+  .mem .text { font-size: 12px; }
+  .mem .meta { font-size: 10px; color: var(--muted); margin-top: 1px; display: flex; gap: 8px; }
+  .imp { display: inline-flex; gap: 2px; }
+  .imp i { width: 4px; height: 4px; border-radius: 50%; background: #2f3646; }
+  .imp i.on { background: var(--ok); }
+
+  .foot { margin-top: auto; color: #5c6474; font-size: 10px; line-height: 1.7; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 聊天 -->
+  <main class="chat">
+    <div class="topbar">
+      <div class="avatar">香</div>
+      <div>
+        <div class="title">香雪 <span class="chip">roleplay</span></div>
+        <div class="mood-sub">好感 62 · 亲近 · 记忆 318 条</div>
+      </div>
+    </div>
+
+    <div class="messages">
+      <div class="msg user">今天好累，也不太想说话</div>
+
+      <div class="msg bot">那就先别说。我把灯调暗一点，你靠一会儿，想讲了再讲。</div>
+
+      <div class="recall">
+        <div class="recall-head"><span class="dot"></span><b>这次想起 3 条</b><span>· 92 tokens</span><span style="margin-left:auto">语义 0.72 · 词法 0.40 · 时间 0.55</span></div>
+        <div class="recall-body">
+          <div class="recall-row"><span class="kind fact">事实</span><span>你怕吵，喜欢安静的地方</span><span class="score">0.71</span></div>
+          <div class="recall-row"><span class="kind episode">事件</span><span>上周你也是加班到很晚，第二天没精神</span><span class="score">0.63</span></div>
+          <div class="recall-row"><span class="kind commitment">约定</span><span>周六 15:00 图书馆门口</span><span class="score">0.58</span></div>
+        </div>
+      </div>
+
+      <div class="msg user">你还记得我上次说的那个吗</div>
+      <div class="msg bot">记得，你说想学吉他。要不要这周末先去琴行看看？</div>
+    </div>
+
+    <div class="composer"><span>输入消息…</span><span class="send">发送</span></div>
+  </main>
+
+  <!-- 面板 -->
+  <aside class="side">
+    <div class="card">
+      <h3>她的状态</h3>
+      <div class="mood-row">
+        <div class="mood">平静</div>
+        <div class="mood-sub">valence 0.31 · arousal 0.28</div>
+      </div>
+
+      <div class="affection">
+        <div class="affection-head"><span>好感度</span><span>62 / 100</span></div>
+        <div class="track"><div class="fill"></div></div>
+        <div class="ticks"><span>初识</span><span>朋友</span><span>亲近</span><span>暧昧</span><span>恋人</span></div>
+      </div>
+
+      <div class="bars">
+        <div class="bar-row"><span>信任</span><span class="bar"><i style="width:71%;background:#64d2a0"></i></span><span>0.71</span></div>
+        <div class="bar-row"><span>唤醒</span><span class="bar"><i style="width:28%;background:#f2a65a"></i></span><span>0.28</span></div>
+      </div>
+    </div>
+
+    <div class="card" style="flex:1;min-height:0;display:flex;flex-direction:column">
+      <h3>记忆 · 318 条 <span style="float:right;font-weight:400">最近召回 3 条</span></h3>
+      <input class="search" placeholder="搜索记忆 / 实体 / 时间…" readonly>
+      <div class="filters">
+        <span class="filter on">全部</span><span class="filter">事实</span><span class="filter">事件</span><span class="filter">约定</span>
+      </div>
+
+      <div style="overflow:hidden">
+        <div class="mem"><span class="kind fact">事实</span><div><div class="text">你怕吵，喜欢安静的咖啡馆</div><div class="meta"><span>3 周前</span><span class="imp"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span><span>用过 6 次</span></div></div></div>
+        <div class="mem"><span class="kind commitment">约定</span><div><div class="text">周六 15:00 图书馆门口</div><div class="meta"><span>昨天</span><span class="imp"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span><span>待办</span></div></div></div>
+        <div class="mem"><span class="kind episode">事件</span><div><div class="text">上周你加班到很晚，第二天没精神</div><div class="meta"><span>6 天前</span><span class="imp"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span><span>用过 1 次</span></div></div></div>
+        <div class="mem"><span class="kind fact">事实</span><div><div class="text">你想学吉他，还没买琴</div><div class="meta"><span>2 周前</span><span class="imp"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span><span>用过 2 次</span></div></div></div>
+        <div class="mem"><span class="kind episode">事件</span><div><div class="text">上次因为回消息慢，她有点别扭，后来你道歉了</div><div class="meta"><span>3 天前</span><span class="imp"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span><span>用过 0 次</span></div></div></div>
+        <div class="mem"><span class="kind fact">事实</span><div><div class="text">生日是 3 月 1 日</div><div class="meta"><span>1 个月前</span><span class="imp"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span><span>固定层</span></div></div></div>
+      </div>
+    </div>
+
+    <div class="foot">
+      草图 v0 · 面板在 P1 接入（sessionProjections + 客户端插件）<br>
+      时间线 / 记忆图谱在 P3；当前 P0 只有注入，没有界面
+    </div>
+  </aside>
+</div>
+</body>
+</html>

@@ -1,0 +1,123 @@
+/**
+ * 注入文本组装：按配置的分区渲染，保留时序，并强制 token 预算。
+ * 模板占位符：{text} {age} {mood} {stage} {affection} {style}
+ */
+import { estimateTokens } from './tokenize.js'
+import { formatAge, toMs } from './time.js'
+import { labelFor, expressionFor } from './emotion.js'
+
+export function renderTemplate(template, vars) {
+  return String(template ?? '').replace(/\{(\w+)\}/g, (match, key) => {
+    const value = vars[key]
+    return value === undefined || value === null ? '' : String(value)
+  })
+}
+
+/** 把候选或记录统一成记录数组。 */
+export function toRecords(memories) {
+  return (memories ?? []).map((item) => item?.record ?? item)
+}
+
+function orderItems(records, order) {
+  if (order === 'time') {
+    return [...records].sort((a, b) => toMs(a.createdAt) - toMs(b.createdAt))
+  }
+  if (order === 'due') {
+    return [...records].sort((a, b) => {
+      const left = a.dueAt ? toMs(a.dueAt) : Number.POSITIVE_INFINITY
+      const right = b.dueAt ? toMs(b.dueAt) : Number.POSITIVE_INFINITY
+      return left - right
+    })
+  }
+  return records
+}
+
+/**
+ * @param {{
+ *   state: object,
+ *   memories: Array<object>,
+ *   config: object,
+ *   nowMs?: number,
+ * }} input
+ */
+export function compose({ state, memories, config, nowMs = Date.now() }) {
+  const injection = config.injection
+  const records = toRecords(memories)
+
+  const mood = labelFor(state, config).label
+  const vars = {
+    mood,
+    affection: Math.round(state.affection),
+    style: expressionFor(state, config),
+  }
+
+  const stateLines = []
+  if (injection.stateTitle) stateLines.push(injection.stateTitle)
+  if (injection.stateTemplate) stateLines.push(renderTemplate(injection.stateTemplate, vars))
+
+  const messagingLines = []
+  if (injection.messagingTitle) messagingLines.push(injection.messagingTitle)
+  if (injection.messagingTemplate) {
+    messagingLines.push(renderTemplate(injection.messagingTemplate, {
+      maxPartChars: config.messaging?.maxPartChars ?? 20,
+      maxParts: config.messaging?.maxParts ?? 4,
+    }))
+  }
+
+  const guidance = injection.guidance ?? ''
+  const fixedTokens = estimateTokens([...stateLines, ...messagingLines, guidance].join('\n'))
+  let remaining = Math.max(0, injection.maxTokens - fixedTokens)
+
+  const blocks = []
+  for (const section of injection.sections) {
+    const matched = orderItems(
+      records.filter((record) => section.kinds.includes(record.kind)),
+      section.order ?? 'score',
+    ).slice(0, section.limit ?? 6)
+
+    const items = []
+    let started = false
+    for (const record of matched) {
+      const age = record.createdAt && injection.ageTemplate
+        ? renderTemplate(injection.ageTemplate, { age: formatAge(toMs(record.createdAt), nowMs) })
+        : ''
+      const line = renderTemplate(injection.itemTemplate, { text: record.text, age })
+      const titleCost = started ? 0 : estimateTokens(section.title ?? '') + 1
+      const cost = estimateTokens(line) + 1 + titleCost
+      if (cost > remaining) break
+      items.push(line)
+      remaining -= cost
+      started = true
+    }
+
+    if (items.length > 0) {
+      blocks.push({ title: section.title ?? '', items })
+    }
+  }
+
+  const lines = []
+  for (const block of blocks) {
+    if (block.title) lines.push(block.title)
+    lines.push(...block.items)
+  }
+  if (stateLines.length) {
+    if (lines.length) lines.push('')
+    lines.push(...stateLines)
+  }
+  if (messagingLines.length) {
+    if (lines.length) lines.push('')
+    lines.push(...messagingLines)
+  }
+  if (guidance) {
+    if (lines.length) lines.push('')
+    lines.push(guidance)
+  }
+
+  const text = lines.join('\n').trim()
+  return {
+    text,
+    tokens: estimateTokens(text),
+    used: records.length,
+    sections: blocks.map((block) => ({ title: block.title, count: block.items.length })),
+  }
+}

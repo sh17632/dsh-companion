@@ -1,0 +1,41 @@
+# dsh-companion：宿主行 + 一个「记忆陪伴」preset。
+#
+# - companion-host：拥有存储、HTTP 路由与全部配置（运行时由它创建，preset 复用）
+# - preset-companion：只声明"用这个 agent 跑 companion"，不再重复配置
+- insert:
+    - id: companion-host
+      name: dsh-companion
+      config:
+        mode: host
+        character:
+          id: default
+        extraction:
+          strategy: heuristic
+        appraisal:
+          enabled: true
+          provider: deepseek-account
+          model: deepseek-flash
+          system: '你是情绪评价器。只输出 JSON，不要解释。'
+          prompt: |-
+            你在评价一段对话对「她」的情绪影响。
+            当前状态（0~1 或 -1~1）：{state}
+            用户说：{user}
+            她的回复：{assistant}
+
+            只输出 JSON：
+            {"delta":{"affection":0,"trust":0,"valence":0,"arousal":0,"dominance":0},"reason":"一句话理由"}
+            规则：delta 是这次对话引起的增量，不是绝对值；affection 范围 -3~3，其余 -0.3~0.3；
+            没有明显情绪变化时就全给 0。dominance 是安全感/掌控感。
+
+    - id: preset-companion
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: companion
+        name: 记忆陪伴
+        description: 带长期记忆与五维情绪状态的角色对话；不挂载工具。
+        order: 9
+        plugins:
+          - id: companion
+            name: dsh-companion
+            config:
+              mode: agent
