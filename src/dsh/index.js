@@ -12,6 +12,7 @@ import zlib from 'node:zlib'
 import path from 'node:path'
 
 import { resolveConfig } from '../core/config.js'
+import { canonPrompt, conflictsWith, findSameTopic, isAboutUser, parseClaims } from '../core/canon.js'
 import { createHeuristicExtractor } from '../core/extract.js'
 import { createLlmExtractor } from '../adapters/llm-extractor.js'
 import { createWriter, makeId, normalizeText } from '../core/memory-writer.js'
@@ -63,7 +64,7 @@ function resolveRoot(config) {
   return path.join(home, 'storages', 'companion')
 }
 
-const MEMORY_KINDS = new Set(['fact', 'episode', 'commitment', 'reflection'])
+const MEMORY_KINDS = new Set(['fact', 'episode', 'commitment', 'reflection', 'canon'])
 const EMOTION_FIELDS = ['affection', 'trust', 'valence', 'arousal', 'dominance']
 
 /** 过滤掉 embedding 等内部字段，给界面用的公开视图。 */
@@ -381,6 +382,13 @@ class Runtime {
     await this.load()
     const item = this.pending.find((pending) => pending.id === input?.id)
     if (!item) throw new Error('pending not found')
+    if (item.type === 'canon') {
+      if (item.replaces) await this.store.update(item.replaces, { validTo: new Date().toISOString() })
+      await this.writer.write([{ kind: 'canon', text: item.text, topic: item.topic, importance: 0.6, source: { origin: 'imagination', topic: item.topic } }])
+      this.pending = this.pending.filter((pending) => pending.id !== item.id)
+      await writeJson(this.pendingPath, this.pending)
+      return this.personaGet()
+    }
     this.profile = applyFactChange(this.profile, {
       text: item.text,
       keys: item.keys,
@@ -716,6 +724,7 @@ class Runtime {
       memories: result.selected,
       currentValues: currentValuesFrom(this.store.all()),
       dayFacts,
+      canon: this.canonFor(userText),
       detail: /详细|展开|解释清楚|具体说|多说|讲清楚/.test(userText),
       config: this.config,
       nowMs: now,
@@ -752,6 +761,72 @@ class Runtime {
           })
         }
       })
+    }
+  }
+
+
+  canonFor(query) {
+    const limit = this.config.memory?.canon?.injectLimit ?? 3
+    const records = this.store.all().filter((record) => record.kind === 'canon' && !record.validTo)
+    if (records.length === 0) return []
+    const q = String(query ?? '')
+    const scored = records.map((record) => {
+      let score = (record.importance ?? 0.5) * 0.4
+      if (record.topic && q.includes(record.topic)) score += 0.5
+      const ageDays = (Date.now() - Date.parse(record.createdAt)) / 86_400_000
+      score += Math.max(0, 1 - ageDays / 180) * 0.1
+      return { record, score }
+    })
+    return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((item) => ({
+      topic: item.record.topic,
+      text: item.record.text,
+    }))
+  }
+
+  async extractCanon(userText, assistantText) {
+    if (!this.complete) return []
+    if (this.config.memory?.canon?.enabled === false) return []
+    try {
+      const raw = await this.complete({
+        system: '你只输出 JSON，不解释。',
+        user: canonPrompt(userText, assistantText),
+        maxTokens: 300,
+        timeoutMs: 15000,
+      })
+      return parseClaims(raw).slice(0, this.config.memory?.canon?.maxPerTurn ?? 2)
+    } catch {
+      return []
+    }
+  }
+
+  async writeCanon(claims) {
+    const active = this.store.all().filter((record) => record.kind === 'canon' && !record.validTo)
+    for (const claim of claims) {
+      if (isAboutUser(claim.text)) continue
+      const existing = findSameTopic(active, claim.topic)
+      if (existing && conflictsWith(existing, claim)) {
+        const item = {
+          id: makeId('pend'),
+          type: 'canon',
+          text: claim.text,
+          topic: claim.topic,
+          keys: [claim.topic],
+          who: 'her',
+          replaces: existing.id,
+          reason: `与已有设定「${existing.text}」冲突`,
+          at: new Date().toISOString(),
+        }
+        this.pending = [...this.pending, item].slice(-50)
+        await writeJson(this.pendingPath, this.pending)
+        continue
+      }
+      await this.writer.write([{
+        kind: 'canon',
+        text: claim.text,
+        topic: claim.topic,
+        importance: 0.6,
+        source: { origin: 'imagination', topic: claim.topic },
+      }])
     }
   }
 
@@ -828,6 +903,11 @@ class Runtime {
           source: { session: turn.sessionId, turn: turn.turn },
         }
       })
+
+      if (this.config.memory?.canon?.enabled !== false) {
+        const claims = await this.extractCanon(turn.userText, assistantText)
+        if (claims.length > 0) await this.writeCanon(claims)
+      }
 
       if (this.config.memory?.consolidateEnabled) {
         const stampFile = path.join(this.root, this.config.character.id, 'consolidated.json')

@@ -148,6 +148,7 @@ export function createWriter({ config, store, embedder = null, now = () => Date.
         embedding: vector,
         pinned: false,
         dueAt: candidate.dueAt ?? null,
+        topic: candidate.topic ?? null,
         createdAt: new Date(now()).toISOString(),
         reinforcedAt: null,
         lastUsedAt: null,

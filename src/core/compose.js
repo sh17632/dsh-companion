@@ -40,7 +40,7 @@ function orderItems(records, order) {
  *   nowMs?: number,
  * }} input
  */
-export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], detail = false }) {
+export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], detail = false }) {
   const injection = config.injection
   const records = toRecords(memories)
 
@@ -72,6 +72,9 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
     }))
   }
 
+  if (config.memory?.canon?.enabled !== false && injection.imaginationRule) {
+    messagingLines.push(injection.imaginationRule)
+  }
   if (config.messaging?.emojiEnabled === false && injection.emojiOffTemplate) {
     messagingLines.push(injection.emojiOffTemplate)
   } else if (injection.emojiTemplate) {
@@ -120,6 +123,11 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
   }
 
   const lines = []
+  if (canon.length > 0) {
+    lines.push(injection.canonTitle ?? '[她的设定]')
+    for (const item of canon) lines.push(`- ${item.topic ? `${item.topic}：` : ''}${item.text}`)
+    lines.push('')
+  }
   if (currentValues.length > 0) {
     lines.push(injection.currentTitle ?? '[当前]')
     for (const item of currentValues) lines.push(`- ${item.label}：${item.value}`)

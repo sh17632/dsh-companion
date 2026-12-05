@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const DOW = ['日', '一', '二', '三', '四', '五', '六']
-    const KIND_LABEL = { fact: '事实', episode: '事件', commitment: '约定', reflection: '反思' }
+    const KIND_LABEL = { fact: '事实', episode: '事件', commitment: '约定', reflection: '反思', canon: '设定' }
     const DIMENSIONS = [
       ['affection', '好感', 0, 100, 1, (v) => String(Math.round(v))],
       ['trust', '信任', 0, 1, 0.01, (v) => v.toFixed(2)],
@@ -481,6 +481,17 @@ window.__ModuleLoader__.load({
           }, '保存遗忘设置'),
         ),
 
+        h(Switch, {
+          checked: draft.memory?.canon?.enabled !== false,
+          onChange: (v) => {
+            const nextMemory = { ...draft.memory, canon: { ...(draft.memory?.canon ?? {}), enabled: v } }
+            setDraft({ ...draft, memory: nextMemory })
+            void save({ memory: nextMemory })
+          },
+          label: '允许她编自己的设定',
+          hint: '写入 [她的设定]，与事实分开；涉及你的内容不会写入',
+        }),
+
         h('div', { className: 'cmp-card-sub' }, '🔁 归纳'),
         h('p', { className: 'cmp-hint' }, '把最近 N 天的事件交给模型归纳成一条反思，注入时显示为「她的想法」。'),
         h('div', { className: 'cmp-field' },
@@ -703,7 +714,7 @@ window.__ModuleLoader__.load({
             h('button', { onClick: () => setQ('') }, q ? '清除' : '搜索'),
           ),
           h('div', { className: 'cmp-mem-tabs' },
-            [['all', '全部'], ['fact', '事实'], ['episode', '事件'], ['commitment', '约定'], ['reflection', '反思'], ['pinned', '置顶']]
+            [['all', '全部'], ['fact', '事实'], ['episode', '事件'], ['commitment', '约定'], ['reflection', '反思'], ['canon', '设定'], ['pinned', '置顶']]
               .map(([id, label]) => h('button', {
                 key: id,
                 className: 'cmp-mem-tab' + (filter === id ? ' active' : ''),

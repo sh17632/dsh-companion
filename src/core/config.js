@@ -167,6 +167,7 @@ export const DEFAULTS = {
 
   memory: {
     anchorTags: true,
+    canon: { enabled: true, maxPerTurn: 2, injectLimit: 3 },
     // 超过 retentionDays 且重要度低于 minImportance 的事件会被软归档（validTo）
     retentionEnabled: false,
     retentionDays: 365,
@@ -250,6 +251,8 @@ export const DEFAULTS = {
     itemTemplate: '- {date} {text}{age}',
     ageTemplate: '（{age}）',
     currentTitle: '[当前]',
+    canonTitle: '[她的设定]',
+    imaginationRule: '- 记忆里没有的细节可以编，但要沿用 [她的设定]；关于用户的事只能来自记忆，不能编。',
     dayTitle: '[那天]',
     stateTitle: '[她现在的状态]',
     stateTemplate: '- 现在：{time}\n- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
