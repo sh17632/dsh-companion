@@ -784,8 +784,8 @@ class Runtime {
   }
 
   async extractCanon(userText, assistantText) {
-    if (!this.complete) return []
-    if (this.config.memory?.canon?.enabled === false) return []
+    if (!this.complete) return { raw: 'no-llm', claims: [] }
+    if (this.config.memory?.canon?.enabled === false) return { raw: 'disabled', claims: [] }
     try {
       const raw = await this.complete({
         system: '你只输出 JSON，不解释。',
@@ -793,16 +793,20 @@ class Runtime {
         maxTokens: 300,
         timeoutMs: 15000,
       })
-      return parseClaims(raw).slice(0, this.config.memory?.canon?.maxPerTurn ?? 2)
+      return { raw: String(raw ?? '').slice(0, 2000), claims: parseClaims(raw).slice(0, this.config.memory?.canon?.maxPerTurn ?? 2) }
     } catch {
       return []
     }
   }
 
   async writeCanon(claims) {
+    const decisions = []
     const active = this.store.all().filter((record) => record.kind === 'canon' && !record.validTo)
     for (const claim of claims) {
-      if (isAboutUser(claim.text)) continue
+      if (isAboutUser(claim.text)) {
+        decisions.push({ claim, action: 'skipped-user' })
+        continue
+      }
       const existing = findSameTopic(active, claim.topic)
       if (existing && conflictsWith(existing, claim)) {
         const item = {
@@ -818,6 +822,7 @@ class Runtime {
         }
         this.pending = [...this.pending, item].slice(-50)
         await writeJson(this.pendingPath, this.pending)
+        decisions.push({ claim, action: 'pending-conflict', existing: existing.text })
         continue
       }
       await this.writer.write([{
@@ -827,7 +832,9 @@ class Runtime {
         importance: 0.6,
         source: { origin: 'imagination', topic: claim.topic },
       }])
+      decisions.push({ claim, action: 'written' })
     }
+    return decisions
   }
 
   afterAssistant(event) {
@@ -905,8 +912,14 @@ class Runtime {
       })
 
       if (this.config.memory?.canon?.enabled !== false) {
-        const claims = await this.extractCanon(turn.userText, assistantText)
-        if (claims.length > 0) await this.writeCanon(claims)
+        const result = await this.extractCanon(turn.userText, assistantText)
+        const decisions = result.claims.length > 0 ? await this.writeCanon(result.claims) : []
+        await writeJson(path.join(this.root, this.config.character.id, 'last-canon.json'), {
+          at: new Date().toISOString(),
+          raw: result.raw,
+          claims: result.claims,
+          decisions,
+        }).catch(() => {})
       }
 
       if (this.config.memory?.consolidateEnabled) {
