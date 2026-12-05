@@ -1,9 +1,9 @@
 {
-  "name": "dsh-companion",
+  "name": "dsh-shbot",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Per-agent memory and emotion engine for DeepSeek Harness (framework, memory + emotion only).",
+  "description": "Per-agent memory, emotion and cross-session messaging for DeepSeek Harness.",
   "main": "./src/dsh/index.js",
   "exports": {
     ".": "./src/dsh/index.js",

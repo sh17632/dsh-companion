@@ -7,7 +7,7 @@
  * 只搬已经实现的三块：记忆 / 情绪 / 消息；不搬日程、朋友圈等未实现页面。
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-companion',
+  id: 'dsh-shbot',
   factory: (require) => {
     const React = require('react')
     const { useCallback, useEffect, useMemo, useRef, useState } = React

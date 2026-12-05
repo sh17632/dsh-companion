@@ -1,10 +1,10 @@
-# dsh-companion：宿主行 + 一个「记忆陪伴」preset。
+# dsh-shbot：宿主行 + 一个「记忆陪伴」preset。
 #
 # - companion-host：拥有存储、HTTP 路由与全部配置（运行时由它创建，preset 复用）
 # - preset-companion：只声明"用这个 agent 跑 companion"，不再重复配置
 - insert:
     - id: companion-host
-      name: dsh-companion
+      name: dsh-shbot
       config:
         mode: host
         character:
@@ -38,7 +38,7 @@
         order: 9
         plugins:
           - id: companion
-            name: dsh-companion
+            name: dsh-shbot
             config:
               mode: agent
           - id: tool-web
