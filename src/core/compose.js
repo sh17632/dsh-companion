@@ -40,7 +40,7 @@ function orderItems(records, order) {
  *   nowMs?: number,
  * }} input
  */
-export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], detail = false, lengthMode = 'normal' }) {
+export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], detail = false, lengthMode = 'normal', planText = '' }) {
   const injection = config.injection
   const records = toRecords(memories)
 
@@ -75,8 +75,10 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
       maxPartChars: detail ? (config.messaging?.detailMaxPartChars ?? 80) : (config.messaging?.maxPartChars ?? 20),
       maxParts: detail ? 3 : (config.messaging?.maxParts ?? 4),
     }))
-    if (lengthLine) messagingLines.push(lengthLine)
-    if (injection.lengthVariation) messagingLines.push(injection.lengthVariation)
+    if (!planText) {
+      if (lengthLine) messagingLines.push(lengthLine)
+      if (injection.lengthVariation) messagingLines.push(injection.lengthVariation)
+    }
   }
 
   if (config.tools?.memory === true) {
@@ -111,7 +113,7 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
       const age = record.createdAt && injection.ageTemplate
         ? renderTemplate(injection.ageTemplate, { age: formatAge(toMs(record.createdAt), nowMs) })
         : ''
-      const created = new Date(toMs(record.createdAt))
+      const created = new Date(toMs(record.displayDate ?? record.createdAt))
       const date = Number.isFinite(created.getTime())
         ? `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, '0')}-${String(created.getDate()).padStart(2, '0')}`
         : '日期未知'
@@ -130,6 +132,10 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
   }
 
   const lines = []
+  if (planText) {
+    lines.push(planText)
+    lines.push('')
+  }
   if (canon.length > 0) {
     lines.push(injection.canonTitle ?? '[她的设定]')
     for (const item of canon) lines.push(`- ${item.topic ? `${item.topic}：` : ''}${item.text}`)

@@ -13,6 +13,7 @@ import path from 'node:path'
 
 import { resolveConfig } from '../core/config.js'
 import { canonPrompt, conflictsWith, findSameTopic, isAboutUser, isDuplicateText, parseClaims } from '../core/canon.js'
+import { ACT_LABEL, emotionHint, planFor, postureOf, renderPlan } from '../core/posture.js'
 import { jaccard } from '../core/tokenize.js'
 import { createHeuristicExtractor } from '../core/extract.js'
 import { createLlmExtractor } from '../adapters/llm-extractor.js'
@@ -721,24 +722,80 @@ class Runtime {
           }))
       : []
 
+    this.turnCount = (this.turnCount ?? 0) + 1
     const planIntent = /(安排|计划|约定|约|明天|后天|周末|见面|行程|什么时候|几点)/.test(userText)
-    const previousCommitments = this.lastCommitments ?? new Set()
+    const posture = postureOf(this.state, { warmAffection: 45 })
+    const plan = planFor(posture, { recent: this.recentPlans ?? [] })
+    let keyPoint = ''
+    if (this.config.replyPlan?.usePlanner && this.complete) {
+      try {
+        const contextLines = result.selected
+          .filter((item) => planIntent || item.record.kind !== 'commitment')
+          .slice(0, 3)
+          .map((item) => item.record.text)
+          .join('\n')
+        const raw = await this.complete({
+          system: '你是表达规划器，只输出 JSON，不要写台词。',
+          user: [
+            '根据用户这句话和她的状态，给出这一轮要说的“要点”，20 字以内。',
+            `动作：${ACT_LABEL[plan.act] ?? plan.act}；语气：${plan.tone}；目标长度：约 ${plan.chars} 字。`,
+            contextLines ? `可用记忆：\n${contextLines}` : '',
+            this.recentTopics?.length ? `最近说过：${this.recentTopics.slice(-2).join('；')}（不要重复这些梗）` : '',
+            `用户：${userText}`,
+            '只输出 JSON：{"keyPoint":"..."}',
+          ].filter(Boolean).join('\n'),
+          maxTokens: this.config.replyPlan.maxTokens ?? 200,
+          timeoutMs: this.config.replyPlan.timeoutMs ?? 12000,
+        })
+        const start = raw.indexOf('{')
+        const end = raw.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+          const data = JSON.parse(raw.slice(start, end + 1))
+          keyPoint = String(data?.keyPoint ?? '').trim().slice(0, 40)
+        }
+      } catch {
+        keyPoint = ''
+      }
+    }
+    const planWithPoint = { ...plan, keyPoint, emotionHint: emotionHint(this.state, posture) }
+    const planText = this.config.replyPlan?.enabled === false ? '' : renderPlan(planWithPoint)
+    this.lastPlan = planWithPoint
+    void writeJson(path.join(this.root, this.config.character.id, 'last-plan.json'), {
+      at: new Date().toISOString(),
+      posture: planWithPoint.posture,
+      plan: { act: plan.act, length: plan.length, lines: plan.lines, chars: plan.chars, tone: plan.tone },
+      keyPoint,
+      emotionHint: planWithPoint.emotionHint,
+    }).catch(() => {})
+
+    this.commitmentSeen = this.commitmentSeen ?? new Map()
+    const seen = this.commitmentSeen
     const memoriesForCompose = result.selected.filter((item) => {
       if (item.record.kind !== 'commitment') return true
-      if (planIntent) return true
-      return !previousCommitments.has(item.record.text)
+      const due = item.record.dueAt ? Date.parse(item.record.dueAt) : null
+      if (due && due < now - 3_600_000) return false
+      const last = seen.get(item.record.text)
+      if (!planIntent && last && this.turnCount - last < 3) return false
+      seen.set(item.record.text, this.turnCount)
+      return true
     })
     this.lastCommitments = new Set(
       memoriesForCompose.filter((item) => item.record.kind === 'commitment').map((item) => item.record.text),
     )
+    const displayRecords = memoriesForCompose.map((item) => {
+      if (item.record.kind === 'commitment' && item.record.dueAt) {
+        return { ...item, record: { ...item.record, displayDate: item.record.dueAt } }
+      }
+      return item
+    })
     const composed = compose({
       state: this.state,
-      memories: memoriesForCompose,
+      memories: displayRecords,
       currentValues: currentValuesFrom(this.store.all()),
       dayFacts,
       canon: this.canonFor(userText),
       detail: /详细|展开|解释清楚|具体说|多说|讲清楚/.test(userText),
-      lengthMode: (() => { const roll = Math.random(); return roll < 0.35 ? 'short' : roll < 0.8 ? 'normal' : 'long' })(),
+      planText,
       config: this.config,
       nowMs: now,
     })
@@ -905,6 +962,10 @@ class Runtime {
     this.turn = null
     if (turn?.sessionId) this.typing.delete(String(turn.sessionId))
     if (!turn || !assistantText) return
+    const shapeLines = assistantText.split(/\n+/).filter((line) => line.trim()).length || 1
+    this.recentPlans = [...(this.recentPlans ?? []), { length: this.lastPlan?.length ?? 'normal', lines: shapeLines, chars: assistantText.length }].slice(-5)
+    const topic = String(this.lastPlan?.keyPoint ?? '').slice(0, 20)
+    if (topic) this.recentTopics = [...(this.recentTopics ?? []), topic].slice(-3)
 
     this.enqueue(async () => {
       await this.load()

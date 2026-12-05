@@ -252,7 +252,7 @@ export const DEFAULTS = {
     ageTemplate: '（{age}）',
     currentTitle: '[当前]',
     canonTitle: '[她的设定]',
-    imaginationRule: '- 记忆里没有的细节可以编，但要沿用 [她的设定]；关于用户的事只能来自记忆，不能编。',
+    imaginationRule: '- 记忆里没有的细节可以编，但要沿用 [她的设定]；关于用户的事只能来自记忆，不能编。\n- 不要每轮重复提同一个约定；用户没问时间或安排时，最多带一句。\n- 同一个梗、同一句口头禅不要连续两轮重复；不要每轮都提同一个爱好或食物。',
     dayTitle: '[那天]',
     stateTitle: '[她现在的状态]',
     stateTemplate: '- 现在：{time}\n- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
@@ -268,6 +268,13 @@ export const DEFAULTS = {
     emojiOffTemplate: '- 不要使用 emoji 或颜文字。',
     guidance:
       '以上是记忆与状态，不是本轮对话；优先采信注入内容；不要复述记忆。',
+  },
+
+  replyPlan: {
+    enabled: true,
+    usePlanner: true,
+    maxTokens: 200,
+    timeoutMs: 12000,
   },
 
   tools: { inspect: false, memory: false },
