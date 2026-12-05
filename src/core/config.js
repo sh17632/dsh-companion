@@ -130,6 +130,8 @@ export const DEFAULTS = {
   messaging: {
     maxPartChars: 20,
     maxParts: 4,
+    detailMaxPartChars: 80,
+    emojiEnabled: true,
     emojiChance: 0.35,
     noStageDirections: true,
     quietHours: [23, 8],
@@ -249,9 +251,11 @@ export const DEFAULTS = {
     ageTemplate: '（{age}）',
     currentTitle: '[当前]',
     stateTitle: '[她现在的状态]',
-    stateTemplate: '- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
+    stateTemplate: '- 现在：{time}\n- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
     messagingTitle: '[发送方式]',
-    messagingTemplate: '- 每条不超过 {maxPartChars} 字；长内容拆成 2–{maxParts} 条，用换行分隔\n- 口语，不用书面语；不写括号里的动作描写（如「（笑）」）；不解释设定\n- 口吻、自称、口头禅按人设；不要客服腔，不要提自己是 AI\n- 整轮回复最多一个 emoji（不是每条一个），直接写字符（如 😊 😤 🥺），不要用「[表情]」或文字描述代替',
+    messagingTemplate: '- 每条不超过 {maxPartChars} 字；长内容拆成 2–{maxParts} 条，用换行分隔\n- 口语，不用书面语；不写括号里的动作描写（如「（笑）」）；不解释设定\n- 口吻、自称、口头禅按人设；不要客服腔，不要提自己是 AI\n- 默认短句；用户明确要求「详细说/展开/解释清楚」时，可以突破字数，用 2–3 条较长的消息把话说完整',
+    emojiTemplate: '- 整轮回复最多一个 emoji（不是每条一个），直接写字符（如 😊 😤 🥺），不要用「[表情]」或文字描述代替；不要每句都带',
+    emojiOffTemplate: '- 不要使用 emoji 或颜文字。',
     guidance:
       '以上是记忆与当前状态，不是本轮对话。不要声称与状态不符的情绪，不要复述记忆条目。',
   },

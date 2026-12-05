@@ -40,12 +40,17 @@ function orderItems(records, order) {
  *   nowMs?: number,
  * }} input
  */
-export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [] }) {
+export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], detail = false }) {
   const injection = config.injection
   const records = toRecords(memories)
 
   const mood = labelFor(state, config).label
+  const date = new Date(nowMs)
+  const week = ['日', '一', '二', '三', '四', '五', '六'][date.getDay()]
+  const pad = (value) => String(value).padStart(2, '0')
+  const time = `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 周${week} ${pad(date.getHours())}:${pad(date.getMinutes())}`
   const vars = {
+    time,
     mood,
     affection: Math.round(state.affection),
     style: expressionFor(state, config),
@@ -57,11 +62,26 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
 
   const messagingLines = []
   if (injection.messagingTitle) messagingLines.push(injection.messagingTitle)
+  if (injection.emojiTemplate || injection.emojiOffTemplate) {
+    // 表情开关关闭时明确禁止；开启时才给上限规则
+  }
   if (injection.messagingTemplate) {
     messagingLines.push(renderTemplate(injection.messagingTemplate, {
-      maxPartChars: config.messaging?.maxPartChars ?? 20,
-      maxParts: config.messaging?.maxParts ?? 4,
+      maxPartChars: detail ? (config.messaging?.detailMaxPartChars ?? 80) : (config.messaging?.maxPartChars ?? 20),
+      maxParts: detail ? 3 : (config.messaging?.maxParts ?? 4),
     }))
+  }
+
+  if (config.messaging?.emojiEnabled === false && injection.emojiOffTemplate) {
+    messagingLines.push(injection.emojiOffTemplate)
+  } else if (injection.emojiTemplate) {
+    const chance = Number(config.messaging?.emojiChance ?? 0.35)
+    const line = chance <= 0.05
+      ? '- 尽量不用 emoji；必要时整轮最多一个，直接写字符，不要写「[表情]」'
+      : chance < 0.3
+        ? '- 偶尔用一次 emoji，整轮最多一个，直接写字符'
+        : '- 可以用 emoji，整轮最多一个（不是每条一个），直接写字符，不要写「[表情]」'
+    messagingLines.push(line)
   }
 
   const guidance = injection.guidance ?? ''

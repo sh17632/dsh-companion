@@ -78,7 +78,14 @@ function currentValuesFrom(records) {
   return [...map.values()]
     .sort((a, b) => Date.parse(b.validFrom) - Date.parse(a.validFrom))
     .slice(0, 6)
-    .map((record) => ({ label: String(record.text).split(/[：:]/)[0], value: record.value || record.text }))
+    .map((record) => {
+      const text = String(record.text)
+      const hasColon = /[：:]/.test(text)
+      const labels = { name: '名字', like: '喜欢', dislike: '讨厌', birthday: '生日', habit: '习惯', appointment: '约定' }
+      const label = hasColon ? text.split(/[：:]/)[0] : (labels[record.predicate] ?? '备注')
+      const value = hasColon ? text.split(/[：:]/).slice(1).join('：') : (record.value || text)
+      return { label, value }
+    })
 }
 
 function publicRecord(record) {
@@ -200,6 +207,7 @@ class Runtime {
     const messaging = { ...this.config.messaging, ...(patch?.messaging ?? {}) }
     messaging.maxPartChars = clampInt(messaging.maxPartChars, 5, 50, 20)
     messaging.maxParts = clampInt(messaging.maxParts, 1, 8, 4)
+    messaging.emojiEnabled = messaging.emojiEnabled !== false
     messaging.emojiChance = clampNum(messaging.emojiChance, 0, 1, 0.35)
     messaging.noStageDirections = Boolean(messaging.noStageDirections)
     if (Array.isArray(messaging.reluctantWords)) {
@@ -692,6 +700,7 @@ class Runtime {
       state: this.state,
       memories: result.selected,
       currentValues: currentValuesFrom(this.store.all()),
+      detail: /详细|展开|解释清楚|具体说|多说|讲清楚/.test(userText),
       config: this.config,
       nowMs: now,
     })

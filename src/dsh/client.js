@@ -976,7 +976,15 @@ window.__ModuleLoader__.load({
             label: '禁止括号动作',
             hint: '不写“（笑）”这类舞台说明',
           }),
-          rangeField('表情概率', draft.messaging.emojiChance, (v) => msg({ emojiChance: v }), '0~1，越高越常带表情. 默认 0.35.'),
+          h(Switch, {
+            checked: draft.messaging.emojiEnabled !== false,
+            onChange: (v) => msg({ emojiEnabled: v }),
+            label: '启用表情',
+            hint: '关闭后整轮不会出现 emoji',
+          }),
+          draft.messaging.emojiEnabled !== false
+            ? rangeField('表情概率', draft.messaging.emojiChance, (v) => msg({ emojiChance: v }), '0~1，越高越常带表情. 默认 0.35.')
+            : null,
           h('div', { className: 'cmp-card-sub' }, '🚫 抗拒词'),
           h('label', { className: 'cmp-field' },
             h('span', null, '抗拒词'),

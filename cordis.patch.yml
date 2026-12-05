@@ -32,10 +32,15 @@
       config:
         id: companion
         name: 记忆陪伴
-        description: 带长期记忆与五维情绪状态的角色对话；不挂载工具。
+        description: 带长期记忆与五维情绪状态的角色对话；可按需联网搜索。
         order: 9
         plugins:
           - id: companion
             name: dsh-companion
             config:
               mode: agent
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
