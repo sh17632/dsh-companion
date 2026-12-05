@@ -401,6 +401,13 @@ window.__ModuleLoader__.load({
         setBusy(true)
         try {
           await callApi('settings.update', patch)
+          const fresh = await callApi('settings.get')
+          setDraft((previous) => ({
+            memory: fresh.memory ?? previous.memory,
+            embedding: fresh.embedding ?? previous.embedding,
+            tools: fresh.tools ?? previous.tools,
+            strategy: fresh.extraction?.strategy ?? previous.strategy,
+          }))
           await reload()
           setStatus('已保存')
         } catch (error) {

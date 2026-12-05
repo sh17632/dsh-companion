@@ -1090,7 +1090,14 @@ function createRpcHandler(runtime) {
               .map(([id]) => id),
           })
         case 'settings.get':
-          return rpcOk({ messaging: runtime.config.messaging, rhythm: runtime.config.rhythm })
+          return rpcOk({
+            messaging: runtime.config.messaging,
+            rhythm: runtime.config.rhythm,
+            embedding: runtime.config.embedding,
+            memory: runtime.config.memory,
+            extraction: { strategy: runtime.config.extraction.strategy },
+            tools: runtime.config.tools,
+          })
         case 'settings.update':
           return rpcOk(await runtime.updateSettings(payload ?? {}))
         case 'persona.get':
@@ -1528,12 +1535,17 @@ export function apply(ctx, rawConfig = {}) {
     'companion: state context',
   )
 
-  if (config.tools?.memory) {
-    ctx.effect(() => {
-      const disposers = buildMemoryTools(manager).map((definition) => ctx.tools.register(definition))
-      return () => disposers.forEach((dispose) => dispose())
-    }, 'companion: memory tools')
-  }
+  if (ctx.tools?.register) ctx.effect(() => {
+    const disposers = buildMemoryTools(manager).map((definition) => ctx.tools.register(definition, {
+      when: async (context) => {
+        const id = String(context?.agent?.session?.id ?? context?.agent?.sessionId ?? context?.agent?.id ?? 'default')
+        const runtime = manager.for(id)
+        await runtime.load()
+        return Boolean(runtime.config.tools?.memory)
+      },
+    }))
+    return () => disposers.forEach((dispose) => dispose())
+  }, 'companion: memory tools')
 
   ctx.on('agent/pre-step', async (payload, next) => {
     try {
