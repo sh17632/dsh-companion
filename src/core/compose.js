@@ -40,7 +40,7 @@ function orderItems(records, order) {
  *   nowMs?: number,
  * }} input
  */
-export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], detail = false }) {
+export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], detail = false }) {
   const injection = config.injection
   const records = toRecords(memories)
 
@@ -101,7 +101,11 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
       const age = record.createdAt && injection.ageTemplate
         ? renderTemplate(injection.ageTemplate, { age: formatAge(toMs(record.createdAt), nowMs) })
         : ''
-      const line = renderTemplate(injection.itemTemplate, { text: record.text, age })
+      const created = new Date(toMs(record.createdAt))
+      const date = Number.isFinite(created.getTime())
+        ? `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, '0')}-${String(created.getDate()).padStart(2, '0')}`
+        : '日期未知'
+      const line = renderTemplate(injection.itemTemplate, { text: record.text, age, date })
       const titleCost = started ? 0 : estimateTokens(section.title ?? '') + 1
       const cost = estimateTokens(line) + 1 + titleCost
       if (cost > remaining) break
@@ -119,6 +123,11 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
   if (currentValues.length > 0) {
     lines.push(injection.currentTitle ?? '[当前]')
     for (const item of currentValues) lines.push(`- ${item.label}：${item.value}`)
+    lines.push('')
+  }
+  if (dayFacts.length > 0) {
+    lines.push(injection.dayTitle ?? '[那天]')
+    for (const item of dayFacts) lines.push(`- ${item.date} ${item.text}`)
     lines.push('')
   }
   for (const block of blocks) {

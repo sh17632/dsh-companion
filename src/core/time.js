@@ -57,6 +57,30 @@ export function parseTimeWindow(text, nowMs = Date.now()) {
 
   const dayStart = startOfDay(nowMs)
 
+  // 绝对日期：4月28日 / 四月二十八号 / 2026年4月28日
+  const absolute = s.match(/(?:(\d{4})年)?\s*(\d{1,2}|[一二三四五六七八九十]{1,3})\s*月\s*(\d{1,2}|[一二三四五六七八九十]{1,3})\s*[日号]?/)
+  if (absolute) {
+    const toNumber = (value) => {
+      if (/^\d+$/.test(value)) return Number(value)
+      const map = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
+      if (value === '十') return 10
+      if (value.startsWith('十')) return 10 + (map[value[1]] ?? 0)
+      if (value.includes('十')) {
+        const [tens, ones] = value.split('十')
+        return (map[tens] ?? 0) * 10 + (map[ones] ?? 0)
+      }
+      return map[value] ?? NaN
+    }
+    const year = absolute[1] ? Number(absolute[1]) : new Date(nowMs).getFullYear()
+    const month = toNumber(absolute[2])
+    const day = toNumber(absolute[3])
+    if (Number.isFinite(month) && Number.isFinite(day)) {
+      let start = new Date(year, month - 1, day).getTime()
+      if (!absolute[1] && start > nowMs + 86_400_000) start = new Date(year - 1, month - 1, day).getTime()
+      return { from: start, to: start + 86_400_000 }
+    }
+  }
+
   if (/前天/.test(s)) return { from: addDays(dayStart, -2), to: addDays(dayStart, -1) }
   if (/昨天|昨晚|昨儿/.test(s)) return { from: addDays(dayStart, -1), to: dayStart }
   if (/今天|今晚|今早/.test(s)) return { from: dayStart, to: nowMs + MINUTE }

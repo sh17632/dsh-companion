@@ -696,10 +696,26 @@ class Runtime {
       window,
       state: this.state,
     })
+    const dayFacts = window
+      ? this.store.all()
+          .filter((record) => !record.validTo)
+          .filter((record) => {
+            const at = Date.parse(record.createdAt)
+            return Number.isFinite(at) && at >= window.from && at < window.to
+          })
+          .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+          .slice(0, 6)
+          .map((record) => ({
+            date: new Date(record.createdAt).toLocaleDateString('zh-CN'),
+            text: record.text,
+          }))
+      : []
+
     const composed = compose({
       state: this.state,
       memories: result.selected,
       currentValues: currentValuesFrom(this.store.all()),
+      dayFacts,
       detail: /详细|展开|解释清楚|具体说|多说|讲清楚/.test(userText),
       config: this.config,
       nowMs: now,
