@@ -1501,6 +1501,12 @@ export function apply(ctx, rawConfig = {}) {
   }
 
   // preset 实例：复用宿主的会话管理器，按会话注入
+  const diagPath = path.join(resolveRoot(config), 'preset-diag.json')
+  const diag = (stage, extra = {}) => {
+    void writeJson(diagPath, { at: new Date().toISOString(), pid: process.pid, stage, ...extra }).catch(() => {})
+  }
+  diag('apply-start')
+
   const shared = globalThis[SHARED_RUNTIME]
   const manager = shared ?? createManager(ctx, config)
   if (!shared) {
@@ -1513,6 +1519,8 @@ export function apply(ctx, rawConfig = {}) {
     return String(agent?.session?.id ?? agent?.sessionId ?? context?.session?.id ?? context?.sessionId ?? agent?.id ?? 'default')
   }
 
+  diag('manager-ready')
+  try {
   ctx.effect(() => ctx.systemPrompt.section({
     name: 'companion/persona',
     order: 0,
@@ -1523,6 +1531,8 @@ export function apply(ctx, rawConfig = {}) {
         || renderPersona(runtime.profile ?? defaultProfile(config.character.name || '香雪'), {})
     },
   }), 'companion: persona')
+  diag('section-ok')
+  } catch (error) { diag('section-failed', { message: String(error?.message ?? error) }); throw error }
 
   ctx.effect(
     () =>
@@ -1534,18 +1544,28 @@ export function apply(ctx, rawConfig = {}) {
       }),
     'companion: state context',
   )
+  diag('context-ok')
 
-  if (ctx.tools?.register) ctx.effect(() => {
-    const disposers = buildMemoryTools(manager).map((definition) => ctx.tools.register(definition, {
+  let toolsService = null
+  try { toolsService = ctx.get?.('tools') ?? null } catch { toolsService = null }
+  if (toolsService?.register) ctx.effect(() => {
+    let disposers = []
+    try {
+      disposers = buildMemoryTools(manager).map((definition) => toolsService.register(definition, {
       when: async (context) => {
         const id = String(context?.agent?.session?.id ?? context?.agent?.sessionId ?? context?.agent?.id ?? 'default')
         const runtime = manager.for(id)
         await runtime.load()
         return Boolean(runtime.config.tools?.memory)
       },
-    }))
+      }))
+    } catch (error) {
+      ctx.logger?.warn?.(`[companion] memory tools unavailable: ${error?.message ?? error}`)
+      disposers = []
+    }
     return () => disposers.forEach((dispose) => dispose())
   }, 'companion: memory tools')
+  diag('tools-ok')
 
   ctx.on('agent/pre-step', async (payload, next) => {
     try {
@@ -1569,5 +1589,6 @@ export function apply(ctx, rawConfig = {}) {
       .catch((error) => ctx.logger?.warn?.(`[companion] post-turn failed: ${error?.message ?? error}`))
   })
 
+  diag('apply-done')
   return { runtime: manager.for('default'), manager }
 }
