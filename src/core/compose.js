@@ -40,7 +40,7 @@ function orderItems(records, order) {
  *   nowMs?: number,
  * }} input
  */
-export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], detail = false }) {
+export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], detail = false, lengthMode = 'normal' }) {
   const injection = config.injection
   const records = toRecords(memories)
 
@@ -66,14 +66,21 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
     // 表情开关关闭时明确禁止；开启时才给上限规则
   }
   if (injection.messagingTemplate) {
+    const mode = detail ? 'long' : lengthMode
+    const lengthTemplate = injection.lengthTemplates?.[mode] ?? injection.lengthTemplates?.normal
+    const lengthLine = lengthTemplate
+      ? renderTemplate(lengthTemplate, { maxPartChars: config.messaging?.maxPartChars ?? 20 })
+      : ''
     messagingLines.push(renderTemplate(injection.messagingTemplate, {
       maxPartChars: detail ? (config.messaging?.detailMaxPartChars ?? 80) : (config.messaging?.maxPartChars ?? 20),
       maxParts: detail ? 3 : (config.messaging?.maxParts ?? 4),
     }))
+    if (lengthLine) messagingLines.push(lengthLine)
+    if (injection.lengthVariation) messagingLines.push(injection.lengthVariation)
   }
 
-  if (config.memory?.canon?.enabled !== false && injection.imaginationRule) {
-    messagingLines.push(injection.imaginationRule)
+  if (config.tools?.memory === true) {
+    messagingLines.push('- 用户说「记住/记一下/帮我记」时，必须调用 memory_store 或 memory_add 真正写入；只口头答应不算。')
   }
   if (config.messaging?.emojiEnabled === false && injection.emojiOffTemplate) {
     messagingLines.push(injection.emojiOffTemplate)

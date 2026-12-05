@@ -167,7 +167,7 @@ export const DEFAULTS = {
 
   memory: {
     anchorTags: true,
-    canon: { enabled: true, maxPerTurn: 2, injectLimit: 3, dedupeCosine: 0.85, dedupeJaccard: 0.75 },
+    canon: { enabled: true, maxPerTurn: 2, injectLimit: 3, dedupeCosine: 0.85, dedupeJaccard: 0.75, mergeCosine: 0.6, mergeJaccard: 0.45 },
     // 超过 retentionDays 且重要度低于 minImportance 的事件会被软归档（validTo）
     retentionEnabled: false,
     retentionDays: 365,
@@ -257,11 +257,17 @@ export const DEFAULTS = {
     stateTitle: '[她现在的状态]',
     stateTemplate: '- 现在：{time}\n- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
     messagingTitle: '[发送方式]',
-    messagingTemplate: '- 每条不超过 {maxPartChars} 字；长内容拆成 2–{maxParts} 条，用换行分隔\n- 口语，不用书面语；不写括号里的动作描写（如「（笑）」）；不解释设定\n- 口吻、自称、口头禅按人设；不要客服腔，不要提自己是 AI\n- 默认短句；用户明确要求「详细说/展开/解释清楚」时，可以突破字数，用 2–3 条较长的消息把话说完整',
+    messagingTemplate: '- 口语，不用书面语；不写括号里的动作描写；不解释设定\n- 口吻、自称、口头禅按人设；不要客服腔，不要提自己是 AI\n- 记忆里没有的细节可以编，但要沿用 [她的设定]；关于用户的事只能来自记忆，不能编。',
     emojiTemplate: '- 整轮回复最多一个 emoji（不是每条一个），直接写字符（如 😊 😤 🥺），不要用「[表情]」或文字描述代替；不要每句都带',
+    lengthTemplates: {
+      short: '- 本轮短一点：1–2 条，总字数 ≤25，可以只有「嗯」「好」',
+      normal: '- 本轮正常：2–3 条，每条 ≤{maxPartChars} 字',
+      long: '- 本轮长一点：1–2 条，每条 40–80 字',
+    },
+    lengthVariation: '- 句长要有变化；不要连续两轮重复同一句收尾。',
     emojiOffTemplate: '- 不要使用 emoji 或颜文字。',
     guidance:
-      '以上是记忆与当前状态，不是本轮对话。不要声称与状态不符的情绪，不要复述记忆条目。',
+      '以上是记忆与状态，不是本轮对话；优先采信注入内容；不要复述记忆。',
   },
 
   tools: { inspect: false, memory: false },

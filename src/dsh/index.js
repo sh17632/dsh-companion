@@ -13,6 +13,7 @@ import path from 'node:path'
 
 import { resolveConfig } from '../core/config.js'
 import { canonPrompt, conflictsWith, findSameTopic, isAboutUser, isDuplicateText, parseClaims } from '../core/canon.js'
+import { jaccard } from '../core/tokenize.js'
 import { createHeuristicExtractor } from '../core/extract.js'
 import { createLlmExtractor } from '../adapters/llm-extractor.js'
 import { createWriter, makeId, normalizeText } from '../core/memory-writer.js'
@@ -41,7 +42,7 @@ import {
 } from '../core/persona.js'
 
 export const name = 'companion'
-export const inject = ['systemPrompt', 'connection', 'llm']
+export const inject = ['systemPrompt', 'connection', 'llm', 'tools']
 
 function textOf(message) {
   if (!message) return ''
@@ -159,6 +160,7 @@ class Runtime {
     if (globalSettings?.embedding) Object.assign(this.config.embedding, globalSettings.embedding)
     if (overrides?.embedding) Object.assign(this.config.embedding, overrides.embedding)
     if (overrides?.memory) Object.assign(this.config.memory, overrides.memory)
+    if (overrides?.tools) Object.assign(this.config.tools, overrides.tools)
     if (overrides?.extraction?.strategy) this.config.extraction.strategy = overrides.extraction.strategy
 
     this.complete = this.createComplete()
@@ -719,13 +721,24 @@ class Runtime {
           }))
       : []
 
+    const planIntent = /(安排|计划|约定|约|明天|后天|周末|见面|行程|什么时候|几点)/.test(userText)
+    const previousCommitments = this.lastCommitments ?? new Set()
+    const memoriesForCompose = result.selected.filter((item) => {
+      if (item.record.kind !== 'commitment') return true
+      if (planIntent) return true
+      return !previousCommitments.has(item.record.text)
+    })
+    this.lastCommitments = new Set(
+      memoriesForCompose.filter((item) => item.record.kind === 'commitment').map((item) => item.record.text),
+    )
     const composed = compose({
       state: this.state,
-      memories: result.selected,
+      memories: memoriesForCompose,
       currentValues: currentValuesFrom(this.store.all()),
       dayFacts,
       canon: this.canonFor(userText),
       detail: /详细|展开|解释清楚|具体说|多说|讲清楚/.test(userText),
+      lengthMode: (() => { const roll = Math.random(); return roll < 0.35 ? 'short' : roll < 0.8 ? 'normal' : 'long' })(),
       config: this.config,
       nowMs: now,
     })
@@ -817,7 +830,7 @@ class Runtime {
           claimVector = null
         }
       }
-      const duplicate = active.find((record) => {
+      const similarityOf = (record) => {
         if (claimVector && Array.isArray(record.embedding)) {
           let dot = 0
           let na = 0
@@ -827,20 +840,32 @@ class Runtime {
             na += claimVector[index] * claimVector[index]
             nb += record.embedding[index] * record.embedding[index]
           }
-          const similarity = na && nb ? dot / Math.sqrt(na * nb) : 0
-          return similarity >= (canonCfg.dedupeCosine ?? 0.85)
+          return na && nb ? dot / Math.sqrt(na * nb) : 0
         }
-        return isDuplicateText(record.text, claim.text, canonCfg.dedupeJaccard ?? 0.75)
-      })
-      if (duplicate) {
-        decisions.push({ claim, action: 'skipped-similar', existing: duplicate.text })
+        return jaccard(record.text, claim.text)
+      }
+      const closest = active
+        .map((record) => ({ record, similarity: similarityOf(record) }))
+        .sort((a, b) => b.similarity - a.similarity)[0]
+      const useVector = Boolean(claimVector && closest?.record?.embedding)
+      const dedupeThreshold = useVector ? (canonCfg.dedupeCosine ?? 0.85) : (canonCfg.dedupeJaccard ?? 0.75)
+      const mergeThreshold = useVector ? (canonCfg.mergeCosine ?? 0.6) : (canonCfg.mergeJaccard ?? 0.45)
+      if (closest && closest.similarity >= dedupeThreshold) {
+        decisions.push({ claim, action: 'skipped-similar', existing: closest.record.text })
         continue
       }
-      if (isAboutUser(claim.text)) {
-        decisions.push({ claim, action: 'skipped-user' })
+      if (closest && closest.similarity >= mergeThreshold) {
+        await this.store.update(closest.record.id, { validTo: new Date().toISOString() })
+        await this.writer.write([{
+          kind: 'canon',
+          text: claim.text,
+          topic: claim.topic,
+          importance: 0.6,
+          source: { origin: 'imagination', topic: claim.topic },
+        }])
+        decisions.push({ claim, action: 'merged', existing: closest.record.text })
         continue
       }
-      const existing = findSameTopic(active, claim.topic)
       if (existing && !conflictsWith(existing, claim)) {
         decisions.push({ claim, action: 'skipped-duplicate', existing: existing.text })
         continue
@@ -1514,6 +1539,12 @@ function createManager(ctx, config) {
 
 function buildMemoryTools(manager) {
   const sessionOf = (exec) => exec?.agent?.session?.id ?? exec?.agent?.sessionId ?? exec?.agent?.id ?? 'default'
+  const enabledFor = async (exec) => {
+    const runtime = manager.for(sessionOf(exec))
+    await runtime.load()
+    return Boolean(runtime.config.tools?.memory)
+  }
+  const disabled = { result: '记忆工具未启用（设置 → 记忆 → 管理 → 记忆维护 → 允许模型读写记忆）' }
   const textOutput = (schema) => ({
     schema,
     render: (args, value) => [{ type: 'text', text: String(value?.result ?? '') }],
@@ -1530,33 +1561,72 @@ function buildMemoryTools(manager) {
     }),
     execute: handler,
   })
-  return [
+  const defs = [
     tool('memory_search', '搜索长期记忆。用户提到“你还记得…”或需要过去的事实时使用。', {
       type: 'object',
       properties: { query: { type: 'string' }, limit: { type: 'number' } },
       required: ['query'],
       additionalProperties: false,
     }, async (args, exec) => {
+      if (!(await enabledFor(exec))) return disabled
       const runtime = manager.for(sessionOf(exec))
       await runtime.load()
       const records = runtime.store.all().filter((record) => !record.validTo)
-      const query = String(args.query ?? '').toLowerCase()
-      const hits = records
-        .filter((record) => record.text.toLowerCase().includes(query) || (record.value ?? '').toLowerCase().includes(query))
-        .slice(0, Math.min(10, Number(args.limit) || 5))
+      const query = String(args.query ?? '').trim()
+      let queryVector = null
+      if (runtime.embedder?.enabled) {
+        try {
+          queryVector = runtime.embedder.embedQuery ? await runtime.embedder.embedQuery(query) : null
+        } catch {
+          queryVector = null
+        }
+      }
+      const result = retrieve({
+        query,
+        records: runtime.store.all(),
+        config: runtime.config,
+        nowMs: Date.now(),
+        queryVector,
+        state: runtime.state,
+      })
+      const limit = Math.min(20, Number(args.limit) || 5)
+      let hits = result.selected.slice(0, limit).map((item) => item.record)
+      if (hits.length === 0) {
+        const terms = query.toLowerCase().split(/[\s,，、;；]+/).filter(Boolean)
+        hits = runtime.store.all()
+          .filter((record) => !record.validTo && terms.some((term) => record.text.toLowerCase().includes(term)))
+          .slice(0, limit)
+      }
       return { result: hits.length > 0 ? hits.map((record) => `${record.id} | ${record.kind} | ${record.text}`).join('\n') : '没有找到相关记忆' }
     }),
-    tool('memory_add', '把用户明确要求记住的信息写入长期记忆。', {
+    tool('memory_add', '把用户明确要求记住的信息写入长期记忆。kind 可选 fact/episode/commitment：行程、约会、答应的事用 commitment；发生过的具体事件用 episode；其他用 fact。', {
       type: 'object',
-      properties: { text: { type: 'string' }, kind: { type: 'string' } },
+      properties: { text: { type: 'string' }, kind: { type: 'string' }, topic: { type: 'string' } },
       required: ['text'],
       additionalProperties: false,
     }, async (args, exec) => {
+      if (!(await enabledFor(exec))) return disabled
       const runtime = manager.for(sessionOf(exec))
       await runtime.load()
       const kind = MEMORY_KINDS.has(args.kind) ? args.kind : 'fact'
-      await runtime.writer.write([{ kind, text: String(args.text ?? ''), importance: 0.7 }])
-      return { result: '已记住' }
+      if (kind === 'canon') return { result: '设定由系统维护，不能手动写' }
+      let text = String(args.text ?? '').trim()
+      if (!text) return { result: '内容为空' }
+      if (kind === 'fact' && /(下周|明天|后天|周末|出差|见面|约好|约定)/.test(text)) kind = 'commitment'
+      const names = [runtime.profile?.name, runtime.profile?.playerName].filter(Boolean).join(', ') || '她'
+      const defaultTopic = kind === 'commitment' ? '约定' : kind === 'episode' ? '事件' : kind === 'reflection' ? '想法' : '信息'
+      const topic = String(args.topic ?? '').trim() || defaultTopic
+      const anchor = runtime.config.memory?.anchorTags !== false && kind !== 'reflection' ? `[${names} — ${topic}] ` : ''
+      const stats = await runtime.writer.write([{
+        kind,
+        text: anchor + text,
+        importance: 0.7,
+        mood: moodTag(runtime.state),
+        source: { origin: 'tool' },
+      }])
+      if (stats.added.length > 0) return { result: '已记住' }
+      if (stats.merged.length > 0) return { result: '已有相似记忆，已合并（没有新增条目）' }
+      return { result: '没有写入（可能太短或重复）' }
     }),
     tool('memory_update', '修改一条已有记忆（需要先 memory_search 拿到 id）。', {
       type: 'object',
@@ -1564,16 +1634,20 @@ function buildMemoryTools(manager) {
       required: ['id'],
       additionalProperties: false,
     }, async (args, exec) => {
+      if (!(await enabledFor(exec))) return disabled
       const runtime = manager.for(sessionOf(exec))
       await runtime.load()
       const record = runtime.store.get(String(args.id ?? ''))
       if (!record) return { result: '没有这条记忆' }
-      const patch = {}
+      if (record.kind === 'canon') return { result: '设定不能在工具里改，请到记忆管理页编辑' }
+      const patch = { reinforcedAt: new Date().toISOString() }
       if (typeof args.text === 'string' && args.text.trim()) patch.text = args.text.trim().slice(0, 300)
       await runtime.store.update(record.id, patch)
       return { result: '已更新' }
     }),
   ]
+  defs.push({ ...defs[1], name: 'memory_store', description: '写入一条长期记忆（memory_add 的别名）。' })
+  return defs
 }
 
 function registerHttp(ctx, manager) {
@@ -1702,20 +1776,29 @@ export function apply(ctx, rawConfig = {}) {
   diag('context-ok')
 
   let toolsService = null
-  try { toolsService = ctx.get?.('tools') ?? null } catch { toolsService = null }
+  try { toolsService = ctx.tools ?? ctx.get?.('tools') ?? null } catch { toolsService = null }
+  void writeJson(path.join(resolveRoot(config), 'tool-registry.json'), {
+    at: new Date().toISOString(),
+    hasService: Boolean(toolsService?.register),
+    memory: config.tools?.memory === true,
+  }).catch(() => {})
   if (toolsService?.register) ctx.effect(() => {
     let disposers = []
     try {
-      disposers = buildMemoryTools(manager).map((definition) => toolsService.register(definition, {
-      when: async (context) => {
-        const id = String(context?.agent?.session?.id ?? context?.agent?.sessionId ?? context?.agent?.id ?? 'default')
-        const runtime = manager.for(id)
-        await runtime.load()
-        return Boolean(runtime.config.tools?.memory)
-      },
-      }))
+      const definitions = buildMemoryTools(manager)
+      disposers = definitions.map((definition) => toolsService.register(definition))
+      void writeJson(path.join(resolveRoot(config), 'tool-registry.json'), {
+        at: new Date().toISOString(),
+        hasService: true,
+        registered: definitions.map((definition) => definition.name),
+      }).catch(() => {})
     } catch (error) {
       ctx.logger?.warn?.(`[companion] memory tools unavailable: ${error?.message ?? error}`)
+      void writeJson(path.join(resolveRoot(config), 'tool-registry-error.json'), {
+        at: new Date().toISOString(),
+        message: String(error?.message ?? error),
+        stack: String(error?.stack ?? '').slice(0, 1200),
+      }).catch(() => {})
       disposers = []
     }
     return () => disposers.forEach((dispose) => dispose())
