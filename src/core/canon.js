@@ -56,6 +56,11 @@ export function isAboutUser(text) {
   return /你(?:答应|说过|喜欢|叫|是|在)/.test(value) && !/她/.test(value)
 }
 
+/** 无向量时的近重复判断：字面重合度高就跳过。 */
+export function isDuplicateText(a, b, threshold = 0.75) {
+  return jaccard(a, b) >= threshold
+}
+
 /** 同主题、且内容差异明显 → 冲突。 */
 export function conflictsWith(existing, incoming) {
   if (!existing || !incoming) return false

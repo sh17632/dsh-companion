@@ -167,7 +167,7 @@ export const DEFAULTS = {
 
   memory: {
     anchorTags: true,
-    canon: { enabled: true, maxPerTurn: 2, injectLimit: 3 },
+    canon: { enabled: true, maxPerTurn: 2, injectLimit: 3, dedupeCosine: 0.85, dedupeJaccard: 0.75 },
     // 超过 retentionDays 且重要度低于 minImportance 的事件会被软归档（validTo）
     retentionEnabled: false,
     retentionDays: 365,

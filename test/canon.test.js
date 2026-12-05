@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { conflictsWith, findSameTopic, isAboutUser, parseClaims } from '../src/core/canon.js'
+import { conflictsWith, findSameTopic, isAboutUser, isDuplicateText, parseClaims } from '../src/core/canon.js'
 import { resolveConfig } from '../src/core/config.js'
 import { createWriter } from '../src/core/memory-writer.js'
 import { compose } from '../src/core/compose.js'
@@ -60,4 +60,9 @@ test('canon：注入到 [她的设定]', () => {
   assert.match(text, /\[她的设定\]/)
   assert.match(text, /她爷爷在苏州/)
   assert.match(text, /可以编/)
+})
+
+test('canon：无向量时用字面重合判断重复', () => {
+  assert.equal(isDuplicateText('她有一个哥哥', '她有一个哥哥', 0.75), true)
+  assert.equal(isDuplicateText('她家里做生意', '她妈妈管家里生意', 0.75), false)
 })

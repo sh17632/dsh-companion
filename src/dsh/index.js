@@ -12,7 +12,7 @@ import zlib from 'node:zlib'
 import path from 'node:path'
 
 import { resolveConfig } from '../core/config.js'
-import { canonPrompt, conflictsWith, findSameTopic, isAboutUser, parseClaims } from '../core/canon.js'
+import { canonPrompt, conflictsWith, findSameTopic, isAboutUser, isDuplicateText, parseClaims } from '../core/canon.js'
 import { createHeuristicExtractor } from '../core/extract.js'
 import { createLlmExtractor } from '../adapters/llm-extractor.js'
 import { createWriter, makeId, normalizeText } from '../core/memory-writer.js'
@@ -802,7 +802,40 @@ class Runtime {
   async writeCanon(claims) {
     const decisions = []
     const active = this.store.all().filter((record) => record.kind === 'canon' && !record.validTo)
+    const canonCfg = this.config.memory?.canon ?? {}
     for (const claim of claims) {
+      if (isAboutUser(claim.text)) {
+        decisions.push({ claim, action: 'skipped-user' })
+        continue
+      }
+      let claimVector = null
+      if (this.embedder?.enabled) {
+        try {
+          const [vector] = await this.embedder.embed([claim.text])
+          claimVector = vector ?? null
+        } catch {
+          claimVector = null
+        }
+      }
+      const duplicate = active.find((record) => {
+        if (claimVector && Array.isArray(record.embedding)) {
+          let dot = 0
+          let na = 0
+          let nb = 0
+          for (let index = 0; index < claimVector.length && index < record.embedding.length; index += 1) {
+            dot += claimVector[index] * record.embedding[index]
+            na += claimVector[index] * claimVector[index]
+            nb += record.embedding[index] * record.embedding[index]
+          }
+          const similarity = na && nb ? dot / Math.sqrt(na * nb) : 0
+          return similarity >= (canonCfg.dedupeCosine ?? 0.85)
+        }
+        return isDuplicateText(record.text, claim.text, canonCfg.dedupeJaccard ?? 0.75)
+      })
+      if (duplicate) {
+        decisions.push({ claim, action: 'skipped-similar', existing: duplicate.text })
+        continue
+      }
       if (isAboutUser(claim.text)) {
         decisions.push({ claim, action: 'skipped-user' })
         continue
