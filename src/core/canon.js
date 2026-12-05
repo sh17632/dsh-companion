@@ -69,6 +69,6 @@ export function findSameTopic(records, topic) {
     record.kind === 'canon'
     && !record.validTo
     && record.topic
-    && (record.topic === topic || record.topic.includes(topic) || topic.includes(record.topic)),
+    && record.topic === topic,
   )
 }

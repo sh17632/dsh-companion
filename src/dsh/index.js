@@ -790,7 +790,7 @@ class Runtime {
       const raw = await this.complete({
         system: '你只输出 JSON，不解释。',
         user: canonPrompt(userText, assistantText),
-        maxTokens: 300,
+        maxTokens: 800,
         timeoutMs: 15000,
       })
       return { raw: String(raw ?? '').slice(0, 2000), claims: parseClaims(raw).slice(0, this.config.memory?.canon?.maxPerTurn ?? 2) }
@@ -808,6 +808,10 @@ class Runtime {
         continue
       }
       const existing = findSameTopic(active, claim.topic)
+      if (existing && !conflictsWith(existing, claim)) {
+        decisions.push({ claim, action: 'skipped-duplicate', existing: existing.text })
+        continue
+      }
       if (existing && conflictsWith(existing, claim)) {
         const item = {
           id: makeId('pend'),
