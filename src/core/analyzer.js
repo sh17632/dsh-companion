@@ -43,12 +43,13 @@ function parseJson(raw) {
 }
 
 /** 提示词模板来自配置，占位符：{user} {assistant} {emotion} {scene}。 */
-export function buildAnalyzerPrompt({ template, userText, assistantText, emotion, scene }) {
+export function buildAnalyzerPrompt({ template, userText, assistantText, emotion, scene, gapText = '' }) {
   return String(template ?? '')
     .replaceAll('{user}', String(userText ?? ''))
     .replaceAll('{assistant}', String(assistantText ?? ''))
     .replaceAll('{emotion}', JSON.stringify(emotion ?? {}))
     .replaceAll('{scene}', JSON.stringify(scene ?? {}))
+    .replaceAll('{gap}', String(gapText ?? ''))
 }
 
 /** 情绪增量：只保留有限且非零的字段。 */

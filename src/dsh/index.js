@@ -956,6 +956,7 @@ class Runtime {
       dayFacts,
       canon: canonItems,
       profile: this.profileFor(userText),
+      gapText,
       relations: this.store.all().filter((record) => record.predicate === 'relation' && !record.validTo).slice(0, 4),
       anchorsText,
       planText,
@@ -973,6 +974,7 @@ class Runtime {
       sessionId: payload?.agent?.id ?? null,
       turn: payload?.turn ?? null,
       at: now,
+      gapText,
     })
     if (this.pendingTurns.length > 20) this.pendingTurns.shift()
     // 最近一次注入落盘，便于核对规则是否真的进了提示词
@@ -1102,7 +1104,7 @@ class Runtime {
    * 影子分析：读这一轮对话，产出情绪增量 / 场景变化 / 路由信号。
    * 只返回判断结果，不写任何状态；失败一律返回 { ok:false }。
    */
-  async analyzeTurn({ userText, assistantText, scene }) {
+  async analyzeTurn({ userText, assistantText, scene, gapText = '' }) {
     const cfg = this.config.analyzer
     if (!cfg?.enabled || !this.complete) return null
     const emotion = {
@@ -1117,6 +1119,7 @@ class Runtime {
       userText,
       assistantText,
       emotion,
+      gapText,
       scene: {
         place: scene?.place ?? scene?.situation ?? '',
         present: scene?.present ?? [],
@@ -1335,7 +1338,12 @@ class Runtime {
       const sceneFile = path.join(this.root, this.config.character.id, 'scene.json')
       const previousScene = migrateScene((await readJson(sceneFile).catch(() => null)) ?? null)
       // analyzer 负责理解这一轮发生了什么；场景由它维护，不再走抽取器
-      const analysis = await this.analyzeTurn({ userText: turn.userText, assistantText, scene: previousScene })
+      const analysis = await this.analyzeTurn({
+        userText: turn.userText,
+        assistantText,
+        scene: previousScene,
+        gapText: turn.gapText ?? '',
+      })
       dbg('analyzed')
       const sceneContext = previousScene?.place || previousScene?.activity
         ? assistantText + '\n\n[当前场景]\n在场：' + (previousScene.present ?? []).join('、') + '\n地点：' + (previousScene.place ?? '') + '\n正在：' + (previousScene.activity ?? '')

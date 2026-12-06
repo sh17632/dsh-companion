@@ -161,6 +161,7 @@ export const DEFAULTS = {
       '{"emotion":{"delta":{"affection":0,"trust":0,"valence":0,"arousal":0,"dominance":0},"reason":"一句话"},"scene":{"changes":[]},"together":null,"run":{"canon":true}}\n' +
       '[当前情绪] {emotion}\n' +
       '[当前场景] {scene}\n' +
+      '[距上一条] {gap}\n' +
       '用户：{user}\n' +
       '她：{assistant}',
   },
@@ -315,7 +316,7 @@ export const DEFAULTS = {
     imaginationRule: '- 记忆里没有的细节可以编，但要沿用 [她的设定]；标了“提过一次”的只是她之前的说法，可以改口或补充；关于用户的事只能来自记忆，不能编。\n- [关于你] 是他自己说的，可能不准；[现在] 和 [她记得] 是事实。两者冲突时以事实为准，可以轻轻点一下，别顺着假的前提往下编。\n- 不要每轮重复提同一个约定；用户没问时间或安排时，最多带一句。\n- 同一个梗、同一句口头禅不要连续两轮重复；不要每轮都提同一个爱好或食物。',
     dayTitle: '[那天]',
     stateTitle: '[她现在的状态]',
-    stateTemplate: '- 现在：{time}\n- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
+    stateTemplate: '- 现在：{time}{gap}\n- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
     messagingTitle: '[发送方式]',
     messagingTemplate: '- 口语，不用书面语；不写括号里的动作描写；不解释设定\n- 只输出她最终要说的话；不要草稿、自我检查或英文说明\n- 口吻、自称、口头禅按人设；不要客服腔，不要提自己是 AI',
     emojiTemplate: '- 整轮回复最多一个 emoji（不是每条一个），直接写字符（如 😊 😤 🥺），不要用「[表情]」或文字描述代替；不要每句都带',

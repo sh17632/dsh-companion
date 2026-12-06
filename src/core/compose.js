@@ -40,7 +40,7 @@ function orderItems(records, order) {
  *   nowMs?: number,
  * }} input
  */
-export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], relations = [], profile = [], lengthMode = 'normal', planText = '', anchorsText = '' }) {
+export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], relations = [], profile = [], gapText = '', lengthMode = 'normal', planText = '', anchorsText = '' }) {
   const injection = config.injection
   const records = toRecords(memories)
 
@@ -55,6 +55,8 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
     affection: Math.round(state.affection),
     style: expressionFor(state, config),
   }
+  // 距上一条隔了多久：让模型知道真实时间在走，避免一直停在同一个动作上
+  if (gapText && gapText !== '刚刚' && gapText !== '刚聊过') vars.gap = `（距上一条 ${gapText}）`
 
   const stateLines = []
   if (injection.stateTitle) stateLines.push(injection.stateTitle)
