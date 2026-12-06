@@ -452,7 +452,8 @@ class Runtime {
     if (!item) throw new Error('pending not found')
     if (item.type === 'canon') {
       if (item.replaces) await this.store.update(item.replaces, { validTo: new Date().toISOString() })
-      await this.writer.write([{ kind: 'canon', text: item.text, topic: item.topic, importance: 0.6, source: { origin: 'imagination', topic: item.topic } }])
+      // 用户确认过的设定才算 confirmed
+      await this.writer.write([{ kind: 'canon', who: 'her', text: item.text, topic: item.topic, importance: 0.6, source: { origin: 'confirmed', topic: item.topic } }])
       this.pending = this.pending.filter((pending) => pending.id !== item.id)
       await writeJson(this.pendingPath, this.pending)
       return this.personaGet()
@@ -951,6 +952,7 @@ class Runtime {
       currentValues: currentValuesFrom(this.store.all(), this.profile),
       dayFacts,
       canon: canonItems,
+      profile: this.profileFor(userText),
       relations: this.store.all().filter((record) => record.predicate === 'relation' && !record.validTo).slice(0, 4),
       anchorsText,
       planText,
@@ -996,7 +998,8 @@ class Runtime {
 
   canonFor(query) {
     const limit = this.config.memory?.canon?.injectLimit ?? 3
-    const records = this.store.all().filter((record) => record.kind === 'canon' && !record.validTo)
+    const records = this.store.all()
+      .filter((record) => record.kind === 'canon' && !record.validTo && record.who !== 'user')
     if (records.length === 0) return []
     const q = String(query ?? '')
     const scored = records.map((record) => {
@@ -1012,6 +1015,23 @@ class Runtime {
       // 只有被确认过的设定才「必须沿用」；她自己编的只是「提过一次」
       origin: item.record.source?.origin === 'confirmed' ? 'confirmed' : 'imagination',
     }))
+  }
+
+  /** 用户本人的稳定信息，单独一块注入，不跟她的设定混在一起。 */
+  profileFor(query) {
+    const limit = this.config.memory?.canon?.profileInjectLimit ?? 4
+    const records = this.store.all()
+      .filter((record) => record.kind === 'canon' && !record.validTo && record.who === 'user')
+    if (records.length === 0) return []
+    const q = String(query ?? '')
+    return records
+      .map((record) => ({
+        record,
+        score: (record.topic && q.includes(record.topic) ? 0.5 : 0) + (record.importance ?? 0.7) * 0.4,
+      }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map((item) => ({ topic: item.record.topic, text: item.record.text }))
   }
 
   async loadBusState() {
@@ -1185,6 +1205,27 @@ class Runtime {
     const active = this.store.all().filter((record) => record.kind === 'canon' && !record.validTo)
     const canonCfg = this.config.memory?.canon ?? {}
     for (const claim of claims) {
+      // 用户的设定单独分槽：人会改口，同 topic 直接覆盖，不需要待确认
+      if (claim.who === 'user') {
+        const prior = active.find((record) =>
+          record.kind === 'canon' && record.who === 'user' && record.topic === claim.topic)
+        if (prior && normalizeText(prior.text) === normalizeText(claim.text)) {
+          decisions.push({ claim, action: 'skipped-similar', existing: prior.text })
+          continue
+        }
+        if (prior) await this.store.update(prior.id, { validTo: new Date().toISOString() })
+        await this.writer.write([{
+          kind: 'canon',
+          who: 'user',
+          topic: claim.topic,
+          text: claim.text,
+          importance: 0.7,
+          source: { origin: 'user-claim', topic: claim.topic },
+        }])
+        active.push({ kind: 'canon', who: 'user', text: claim.text, topic: claim.topic })
+        decisions.push({ claim, action: 'profile-written', existing: prior?.text })
+        continue
+      }
       if (isAboutUser(claim.text)) {
         decisions.push({ claim, action: 'skipped-user' })
         continue
@@ -1217,7 +1258,12 @@ class Runtime {
         dedupe: useVector ? (canonCfg.dedupeCosine ?? 0.85) : (canonCfg.dedupeJaccard ?? 0.75),
         merge: useVector ? (canonCfg.mergeCosine ?? 0.6) : (canonCfg.mergeJaccard ?? 0.45),
       }
-      const decision = decideCanonClaim({ claim, active, similarityOf, thresholds })
+      const decision = decideCanonClaim({
+        claim,
+        active: active.filter((record) => record.who !== 'user'),
+        similarityOf,
+        thresholds,
+      })
       if (decision.action === 'skipped-empty' || decision.action === 'skipped-user') {
         decisions.push({ claim, action: decision.action })
         continue
@@ -1251,6 +1297,7 @@ class Runtime {
       const origin = decision.action === 'merged' ? 'confirmed' : 'imagination'
       await this.writer.write([{
         kind: 'canon',
+        who: 'her',
         text: claim.text,
         topic: claim.topic,
         importance: 0.6,
@@ -1392,7 +1439,12 @@ class Runtime {
           text: anchor + candidate.text,
           subject,
           mood,
-          source: { session: turn.sessionId, turn: turn.turn },
+          source: {
+            session: turn.sessionId,
+            turn: turn.turn,
+            // 来源分层：事件是发生过的，事实/约定是用户说的
+            origin: candidate.kind === 'episode' ? 'observed' : 'user-claim',
+          },
         }
       })
 

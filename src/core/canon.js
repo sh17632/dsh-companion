@@ -10,20 +10,24 @@ import { jaccard } from './tokenize.js'
 
 const USER_PRONOUNS = ['你', '您', '你们', '你俩']
 
-/** 抽取提示词：只让她交代“自己的世界”。 */
+/**
+ * 设定抽取提示词：一次同时抽「她自己的世界」和「用户本人的稳定信息」。
+ * who 用来分槽：her 进 [她的设定]，user 进 [关于你]。
+ */
 export function canonPrompt(userText, assistantText) {
   return [
-    '判断下面这段对话里，她有没有说出关于“她自己世界”的设定（家庭、朋友、工作、经历、物件、喜好）。',
+    '判断下面这段对话里有没有值得长期记住的设定，分两类：',
+    '1) who="her"：她自己的世界（家庭、朋友、工作、经历、物件、喜好）；',
+    '2) who="user"：用户本人的稳定信息（有什么东西、做什么工作、住哪、养什么宠物、口味、习惯）。',
     '规则：',
-    '- 只提取关于她自己的稳定设定，不要提取用户的信息；',
     '- 不要提取临时状态（今天累了、现在饿了）；',
     '- 不要提取环境信息：地点、天气、光线明暗、当下的场景布置，这些属于场景，不属于设定；',
-    '- 含糊但稳定的说法也要提取，例如“家里做生意”“具体不想多说”；',
-    '- 宁可多提取一条稳定设定，也不要漏掉；',
+    '- 不要提取“似乎”“可能”“好像”这类没把握的推测，只写确定的；',
     '- 不要提取已经在对话里发生过的具体事件；',
-    '- 每条给一个 topic（2-6 字）和一句 text（不超过 60 字）；',
+    '- 每条给一个 topic（2-6 字）和一句 text（不超过 60 字），用第三人称写清楚是谁；',
+    '- 用户改口是正常的，同 topic 写最新的那条即可；',
     '- 没有就给空数组。',
-    '只输出 JSON：{"claims":[{"topic":"家庭","text":"她爷爷在苏州开过一家茶馆"},{"topic":"家世","text":"她家里做生意，衣食住行都沾点"}]}',
+    '只输出 JSON：{"claims":[{"who":"her","topic":"家庭","text":"她爷爷在苏州开过一家茶馆"},{"who":"user","topic":"设备","text":"他有一台索尼 ZVE-10"}]}',
     '',
     '用户：' + String(userText ?? ''),
     '她：' + String(assistantText ?? ''),
@@ -40,6 +44,7 @@ export function parseClaims(raw) {
     if (!Array.isArray(data?.claims)) return []
     return data.claims
       .map((item) => ({
+        who: String(item?.who ?? '').trim() === 'user' ? 'user' : 'her',
         topic: String(item?.topic ?? '').trim().slice(0, 20),
         text: String(item?.text ?? '').trim().slice(0, 120),
       }))

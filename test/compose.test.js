@@ -32,8 +32,9 @@ test('分区标题与状态块都会渲染', () => {
 test('没有内容的区块不出现标题', () => {
   const state = createInitialState(config, NOW)
   const { text } = compose({ state, memories: [], config, nowMs: NOW })
-  assert.ok(!text.includes('[约定]'))
-  assert.ok(!text.includes('[她记得]'))
+  const headings = text.split('\n').filter((line) => /^\[.+\]$/.test(line.trim()))
+  assert.ok(!headings.includes('[约定]'))
+  assert.ok(!headings.includes('[她记得]'))
 })
 
 test('最近区块可配置为按时间正序', () => {
@@ -88,6 +89,14 @@ test('注入：predicate=relation 不靠关键词也能进关系区', () => {
   assert.match(text, /死党/)
   const factBlock = text.slice(text.indexOf('[她记得]'))
   assert.doesNotMatch(factBlock, /死党/)
+})
+
+test('注入：想象与来源规则真的进了提示词', () => {
+  const config = resolveConfig({ character: { id: 'x' } })
+  const state = createInitialState(config, NOW)
+  const { text } = compose({ state, memories: [], config, nowMs: NOW })
+  assert.match(text, /\[关于你\] 是他自己说的/)
+  assert.match(text, /以事实为准/)
 })
 
 test('关系：按对方渲染成「谁 → 什么关系」', () => {

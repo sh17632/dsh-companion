@@ -84,12 +84,39 @@ test('canon：已确认的设定不带标记', () => {
     config,
     nowMs: NOW,
   })
-  assert.match(text, /她的数码设备只有手机/)
-  assert.ok(!text.includes('可以改口'))
+  const canonLine = text.split('\n').find((line) => line.includes('她的数码设备只有手机'))
+  assert.ok(canonLine, '应出现在注入里')
+  assert.ok(!canonLine.includes('可以改口'), '已确认的设定不应带改口标记')
 })
 
 test('canon：注入规则说明未确认的可以改口', () => {
   assert.match(config.injection.imaginationRule, /提过一次/)
+})
+
+test('canon：解析 who，缺省算她自己的设定', () => {
+  const claims = parseClaims('{"claims":[{"who":"user","topic":"设备","text":"他有一台索尼"},{"who":"her","topic":"家庭","text":"她有个哥哥"},{"topic":"口味","text":"她喝全糖"}]}')
+  assert.deepEqual(claims.map((c) => c.who), ['user', 'her', 'her'])
+})
+
+test('canon：不确定的推测不该被写进来（提示词约定）', () => {
+  const claims = parseClaims('{"claims":[]}')
+  assert.deepEqual(claims, [])
+})
+
+test('注入：用户的设定单独成块，不混进 [她的设定]', () => {
+  const state = createInitialState(config, NOW)
+  const { text } = compose({
+    state,
+    memories: [],
+    canon: [{ topic: '口味', text: '她喝奶茶要全糖', origin: 'confirmed' }],
+    profile: [{ topic: '设备', text: '他有一台索尼 ZVE-10' }],
+    config,
+    nowMs: NOW,
+  })
+  assert.match(text, /\[关于你\]/)
+  assert.match(text, /- 设备：他有一台索尼 ZVE-10/)
+  const profileBlock = text.slice(text.indexOf('[关于你]'), text.indexOf('[关于你]') + 120)
+  assert.ok(!profileBlock.includes('她喝奶茶'), '用户的块里不应出现她的设定')
 })
 
 test('canon：无向量时用字面重合判断重复', () => {

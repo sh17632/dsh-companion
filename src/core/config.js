@@ -208,7 +208,7 @@ export const DEFAULTS = {
 
   memory: {
     anchorTags: true,
-    canon: { enabled: true, maxPerTurn: 2, injectLimit: 3, dedupeCosine: 0.85, dedupeJaccard: 0.75, mergeCosine: 0.6, mergeJaccard: 0.45 },
+    canon: { enabled: true, maxPerTurn: 2, injectLimit: 3, profileInjectLimit: 4, dedupeCosine: 0.85, dedupeJaccard: 0.75, mergeCosine: 0.6, mergeJaccard: 0.45 },
     // 超过 retentionDays 且重要度低于 minImportance 的事件会被软归档（validTo）
     retentionEnabled: false,
     retentionDays: 365,
@@ -308,15 +308,16 @@ export const DEFAULTS = {
     ageTemplate: '（{age}）',
     currentTitle: '[当前]',
     canonTitle: '[她的设定]',
+    profileTitle: '[关于你]',
     relationshipTitle: '[关系]',
     canonProvisionalMark: '（她提过一次，可以改口）',
     relationshipPattern: '男朋友|女朋友|情侣|恋人|伴侣|对象|前任|暗恋|表白|暧昧|关系',
-    imaginationRule: '- 记忆里没有的细节可以编，但要沿用 [她的设定]；标了“提过一次”的只是她之前的说法，可以改口或补充；关于用户的事只能来自记忆，不能编。\n- 不要每轮重复提同一个约定；用户没问时间或安排时，最多带一句。\n- 同一个梗、同一句口头禅不要连续两轮重复；不要每轮都提同一个爱好或食物。',
+    imaginationRule: '- 记忆里没有的细节可以编，但要沿用 [她的设定]；标了“提过一次”的只是她之前的说法，可以改口或补充；关于用户的事只能来自记忆，不能编。\n- [关于你] 是他自己说的，可能不准；[现在] 和 [她记得] 是事实。两者冲突时以事实为准，可以轻轻点一下，别顺着假的前提往下编。\n- 不要每轮重复提同一个约定；用户没问时间或安排时，最多带一句。\n- 同一个梗、同一句口头禅不要连续两轮重复；不要每轮都提同一个爱好或食物。',
     dayTitle: '[那天]',
     stateTitle: '[她现在的状态]',
     stateTemplate: '- 现在：{time}\n- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
     messagingTitle: '[发送方式]',
-    messagingTemplate: '- 口语，不用书面语；不写括号里的动作描写；不解释设定\n- 只输出她最终要说的话；不要草稿、自我检查或英文说明\n- 口吻、自称、口头禅按人设；不要客服腔，不要提自己是 AI\n- 记忆里没有的细节可以编，但要沿用 [她的设定]；关于用户的事只能来自记忆，不能编。',
+    messagingTemplate: '- 口语，不用书面语；不写括号里的动作描写；不解释设定\n- 只输出她最终要说的话；不要草稿、自我检查或英文说明\n- 口吻、自称、口头禅按人设；不要客服腔，不要提自己是 AI',
     emojiTemplate: '- 整轮回复最多一个 emoji（不是每条一个），直接写字符（如 😊 😤 🥺），不要用「[表情]」或文字描述代替；不要每句都带',
     lengthTemplates: {
       short: '- 本轮短一点：1–2 条消息，总字数 ≤25，可以只有「嗯」「好」',

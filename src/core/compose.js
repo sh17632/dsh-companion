@@ -40,7 +40,7 @@ function orderItems(records, order) {
  *   nowMs?: number,
  * }} input
  */
-export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], relations = [], lengthMode = 'normal', planText = '', anchorsText = '' }) {
+export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], relations = [], profile = [], lengthMode = 'normal', planText = '', anchorsText = '' }) {
   const injection = config.injection
   const records = toRecords(memories)
 
@@ -75,6 +75,8 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
       maxPartChars: config.messaging?.maxPartChars ?? 20,
       maxParts: config.messaging?.maxParts ?? 4,
     }))
+    // 想象/来源规则：这条以前是死配置，从没进过提示词
+    if (injection.imaginationRule) messagingLines.push(injection.imaginationRule)
     if (!planText) {
       if (lengthLine) messagingLines.push(lengthLine)
       if (injection.lengthVariation) messagingLines.push(injection.lengthVariation)
@@ -169,6 +171,11 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
       const mark = item.origin === 'confirmed' ? '' : (injection.canonProvisionalMark ?? '（她提过一次，可以改口）')
       lines.push(`- ${item.topic ? `${item.topic}：` : ''}${item.text}${mark}`)
     }
+    lines.push('')
+  }
+  if (profile.length > 0) {
+    lines.push(injection.profileTitle ?? '[关于你]')
+    for (const item of profile) lines.push(`- ${item.topic ? `${item.topic}：` : ''}${item.text}`)
     lines.push('')
   }
   if (currentValues.length > 0) {
