@@ -148,7 +148,7 @@ export function renderDecision(decision, plan) {
   if (!decision) return ''
   const lines = ['[本轮判断]']
   lines.push(`- 模式：${decision.mode}`)
-  lines.push(`- 长度：最多 ${decision.lines} 条，总字数不超过 ${LENGTH_CAPS[decision.length] ?? 90}`)
+  lines.push(`- 长度：分成最多 ${decision.lines} 条消息（这是消息条数，不是段落数或行数），总字数不超过 ${LENGTH_CAPS[decision.length] ?? 90}`)
   if (decision.search) lines.push('- 先调用 web_search 查实时信息，再回答；不要用记忆里的旧数据当现价。')
   if (decision.closing) {
     lines.push('- 这是收尾：可以只回一个词、一个动作，或「嗯。」；不要追问、不要换话题。')
