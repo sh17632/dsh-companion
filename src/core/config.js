@@ -45,8 +45,8 @@ export const DEFAULTS = {
     minChars: 2,
     minEpisodeChars: 12,
     maxFacts: 3,
-    // 规则抽取不产出事件摘要（原文已在会话日志里）；需要事件层时切 llm 策略
-    maxEpisodes: 0,
+    // 稳定属性已交给设定层，记忆层靠事件来承载「发生过什么」，所以必须开着
+    maxEpisodes: 2,
     maxCommitments: 2,
     truncate: { fact: 60, episode: 80, commitment: 60 },
     // 规则抽取：pattern 是字符串正则，取值组固定为 v
@@ -122,7 +122,7 @@ export const DEFAULTS = {
     ],
     llm: {
       system: '你是记忆抽取器。只输出 JSON，不要解释。',
-      prompt: '从下面这段对话里抽取值得长期记住的信息。只输出 JSON：\n{"facts":[{"text":"关于用户的稳定事实","value":"值","predicate":"可选：能归类就写（name/like/dislike/birthday/habit/relation 等），归不进去就留空","entities":["对方是谁"],"importance":0.6,"explicit":false}],"commitments":[{"text":"约定","importance":0.8}],"episodes":[{"text":"这件事","importance":0.4}]}\n规则：\n- 用户说的自己的事也要抽：有什么东西、做什么工作、住哪、养什么宠物；这类没有固定类别，predicate 留空即可，不要因为归不进去就丢掉。\n- 描述她与某人的关系（朋友、敌人、情侣、亲属、上下级等）时，predicate 用 relation，value 写关系类型，entities 写对方是谁；\n- 只抽她自己和别人的关系。用户的同事、用户朋友的亲戚这类「用户和别人」的关系不属于她，不要抽。\n- 只有对话明确陈述关系变化时才 explicit:true；举例、玩笑、转述别人的话不算；\n- 关系没变就不要重复抽取。\n没有就返回空数组。\n用户：{user}\n她的回复：{context}',
+      prompt: '从下面这段对话里抽取值得长期记住的信息。只输出 JSON：\n{"relations":[{"text":"她跟某某是什么关系","value":"朋友|恋人|同事|亲属","entities":["对方是谁"],"importance":0.8,"explicit":false}],"commitments":[{"text":"约定","importance":0.8}],"episodes":[{"text":"这件事","importance":0.4}]}\n规则：\n- 只抽关系、约定、事件这三类。\n- 稳定属性（喜好、习惯、拥有物、职业、住处、口味）不在这里抽，设定层负责，不要输出。\n- 描述她与某人的关系时，value 写关系类型，entities 写对方是谁；\n- 只抽她自己和别人的关系。用户的同事、用户朋友的亲戚这类「用户和别人」的关系不属于她，不要抽。\n- 只有对话明确陈述关系变化时才 explicit:true；举例、玩笑、转述别人的话不算；\n- 关系没变就不要重复抽取。\n没有就返回空数组。\n用户：{user}\n她的回复：{context}',
       model: '',
     },
   },

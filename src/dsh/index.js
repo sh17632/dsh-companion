@@ -1422,8 +1422,9 @@ class Runtime {
       }
 
       const mood = moodTag(this.state)
+      // 稳定属性归设定层：记忆层只接收关系，避免同一件事被写两遍、who 还打架
       let candidates = [
-        ...(extracted.facts ?? []),
+        ...(extracted.facts ?? []).filter((candidate) => candidate.predicate === 'relation'),
         ...(extracted.commitments ?? []),
         ...(extracted.episodes ?? []),
       ].map((candidate) => {
