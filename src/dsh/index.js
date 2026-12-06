@@ -14,7 +14,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 import { resolveConfig } from '../core/config.js'
-import { canonPrompt, conflictsWith, findSameTopic, isAboutUser, isDuplicateText, parseClaims } from '../core/canon.js'
+import { canonPrompt, decideCanonClaim, isAboutUser, parseClaims } from '../core/canon.js'
 import { emotionHint, planFor, postureOf, renderPlan } from '../core/posture.js'
 import { pickAnchors, renderAnchors } from '../core/associate.js'
 import { LENGTH_CAPS, buildJudgePrompt, normalizeDecision, parseJudge, renderDecision, withAskGuard } from '../core/judge.js'
@@ -1197,33 +1197,21 @@ class Runtime {
         }
         return jaccard(record.text, claim.text)
       }
-      const closest = active
-        .map((record) => ({ record, similarity: similarityOf(record) }))
-        .sort((a, b) => b.similarity - a.similarity)[0]
-      const useVector = Boolean(claimVector && closest?.record?.embedding)
-      const dedupeThreshold = useVector ? (canonCfg.dedupeCosine ?? 0.85) : (canonCfg.dedupeJaccard ?? 0.75)
-      const mergeThreshold = useVector ? (canonCfg.mergeCosine ?? 0.6) : (canonCfg.mergeJaccard ?? 0.45)
-      if (closest && closest.similarity >= dedupeThreshold) {
-        decisions.push({ claim, action: 'skipped-similar', existing: closest.record.text })
+      const useVector = Boolean(claimVector && active.some((record) => Array.isArray(record.embedding)))
+      const thresholds = {
+        dedupe: useVector ? (canonCfg.dedupeCosine ?? 0.85) : (canonCfg.dedupeJaccard ?? 0.75),
+        merge: useVector ? (canonCfg.mergeCosine ?? 0.6) : (canonCfg.mergeJaccard ?? 0.45),
+      }
+      const decision = decideCanonClaim({ claim, active, similarityOf, thresholds })
+      if (decision.action === 'skipped-empty' || decision.action === 'skipped-user') {
+        decisions.push({ claim, action: decision.action })
         continue
       }
-      if (closest && closest.similarity >= mergeThreshold) {
-        await this.store.update(closest.record.id, { validTo: new Date().toISOString() })
-        await this.writer.write([{
-          kind: 'canon',
-          text: claim.text,
-          topic: claim.topic,
-          importance: 0.6,
-          source: { origin: 'imagination', topic: claim.topic },
-        }])
-        decisions.push({ claim, action: 'merged', existing: closest.record.text })
+      if (decision.action === 'skipped-similar' || decision.action === 'skipped-duplicate') {
+        decisions.push({ claim, action: decision.action, existing: decision.existing?.text })
         continue
       }
-      if (existing && !conflictsWith(existing, claim)) {
-        decisions.push({ claim, action: 'skipped-duplicate', existing: existing.text })
-        continue
-      }
-      if (existing && conflictsWith(existing, claim)) {
+      if (decision.action === 'pending-conflict') {
         const item = {
           id: makeId('pend'),
           type: 'canon',
@@ -1231,14 +1219,18 @@ class Runtime {
           topic: claim.topic,
           keys: [claim.topic],
           who: 'her',
-          replaces: existing.id,
-          reason: `与已有设定「${existing.text}」冲突`,
+          replaces: decision.existing.id,
+          reason: `与已有设定「${decision.existing.text}」冲突`,
           at: new Date().toISOString(),
         }
         this.pending = [...this.pending, item].slice(-50)
         await writeJson(this.pendingPath, this.pending)
-        decisions.push({ claim, action: 'pending-conflict', existing: existing.text })
+        decisions.push({ claim, action: 'pending-conflict', existing: decision.existing.text })
         continue
+      }
+      // merged：先让旧的失效，再写新的
+      if (decision.action === 'merged') {
+        await this.store.update(decision.existing.id, { validTo: new Date().toISOString() })
       }
       await this.writer.write([{
         kind: 'canon',
@@ -1247,7 +1239,9 @@ class Runtime {
         importance: 0.6,
         source: { origin: 'imagination', topic: claim.topic },
       }])
-      decisions.push({ claim, action: 'written' })
+      // 批内同步：同一轮后面的 claim 必须能看见这一条
+      active.push({ kind: 'canon', text: claim.text, topic: claim.topic })
+      decisions.push({ claim, action: decision.action, existing: decision.existing?.text })
     }
     return decisions
   }
