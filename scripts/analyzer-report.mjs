@@ -126,14 +126,16 @@ function printReport(result) {
 
 const args = parseArgs(process.argv.slice(2))
 const root = args.root
+const all = fs.existsSync(root)
+  ? fs.readdirSync(root).filter((name) => fs.statSync(path.join(root, name)).isDirectory())
+  : []
+// 支持只写前几位（如 f380），和 logic-check 行为一致
 const ids = args.session
-  ? [args.session]
-  : fs.existsSync(root)
-    ? fs.readdirSync(root).filter((name) => fs.existsSync(path.join(root, name, 'analyzer-log.jsonl')))
-    : []
+  ? all.filter((name) => name === args.session || name.startsWith(args.session) || name.includes(args.session))
+  : all.filter((name) => fs.existsSync(path.join(root, name, 'analyzer-log.jsonl')))
 
 if (ids.length === 0) {
-  console.log(`没有找到 analyzer-log.jsonl：${root}`)
+  console.log(`没有匹配到会话：${args.session || root}`)
   process.exit(0)
 }
 
