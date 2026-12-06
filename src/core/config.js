@@ -122,7 +122,7 @@ export const DEFAULTS = {
     ],
     llm: {
       system: '你是记忆抽取器。只输出 JSON，不要解释。',
-      prompt: '从下面这段对话里抽取值得长期记住的信息。只输出 JSON：\n{"facts":[{"text":"关于用户的稳定事实","value":"值","predicate":"name|like|dislike|birthday|habit|relation","entities":["对方是谁"],"importance":0.6,"explicit":false}],"commitments":[{"text":"约定","importance":0.8}],"episodes":[{"text":"这件事","importance":0.4}],"scene":{"present":["何昊燃","千问"],"situation":"在哪里、和谁、正在做什么"}}\n规则：\n- 每轮都输出 scene，即使没有事实、没有约定；scene 只写：在哪里、和谁、正在做什么。\n- scene 用名字（何昊燃、千问、大肥鱼），不要写“用户/她”；不写互动细节、情绪、台词。\n- 不确定地点就沿用上一轮的地点，不要写“未知地点”。\n- 参考上下文里的“当前场景”，地点和在场者没变就保留，有人加入/离开或换地方才改。\n- 描述她与某人的关系（朋友、敌人、情侣、亲属、上下级等）时，predicate 用 relation，value 写关系类型，entities 写对方是谁；\n- 只有对话明确陈述关系变化时才 explicit:true；举例、玩笑、转述别人的话不算；\n- 关系没变就不要重复抽取。\n没有就返回空数组。\n用户：{user}\n她的回复：{context}',
+      prompt: '从下面这段对话里抽取值得长期记住的信息。只输出 JSON：\n{"facts":[{"text":"关于用户的稳定事实","value":"值","predicate":"可选：能归类就写（name/like/dislike/birthday/habit/relation 等），归不进去就留空","entities":["对方是谁"],"importance":0.6,"explicit":false}],"commitments":[{"text":"约定","importance":0.8}],"episodes":[{"text":"这件事","importance":0.4}],"scene":{"present":["何昊燃","千问"],"situation":"在哪里、和谁、正在做什么"}}\n规则：\n- 每轮都输出 scene，即使没有事实、没有约定；scene 只写：在哪里、和谁、正在做什么。\n- scene 用名字（何昊燃、千问、大肥鱼），不要写“用户/她”；不写互动细节、情绪、台词。\n- 不确定地点就沿用上一轮的地点，不要写“未知地点”。\n- 参考上下文里的“当前场景”，地点和在场者没变就保留，有人加入/离开或换地方才改。\n- 用户说的自己的事也要抽：有什么东西、做什么工作、住哪、养什么宠物；这类没有固定类别，predicate 留空即可，不要因为归不进去就丢掉。\n- 描述她与某人的关系（朋友、敌人、情侣、亲属、上下级等）时，predicate 用 relation，value 写关系类型，entities 写对方是谁；\n- 只有对话明确陈述关系变化时才 explicit:true；举例、玩笑、转述别人的话不算；\n- 关系没变就不要重复抽取。\n没有就返回空数组。\n用户：{user}\n她的回复：{context}',
       model: '',
     },
   },
