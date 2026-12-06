@@ -85,9 +85,11 @@ function timeSuffix(since, nowMs) {
  * - move / activity 重置 since，并清掉「准备去」
  * - intent 只改「接下来」，不重置 since
  */
-export function applySceneChanges(previous, changes, nowMs = Date.now()) {
+export function applySceneChanges(previous, changes, nowMs = Date.now(), { protect = [] } = {}) {
   const before = migrateScene(previous)
   const set = new Set(Array.isArray(before.present) ? before.present.filter(Boolean) : [])
+  // 她永远在自己的场景里：离开事件对她是无效的
+  const locked = new Set((Array.isArray(protect) ? protect : [protect]).map((name) => String(name ?? '').trim()).filter(Boolean))
   let place = String(before.place ?? '')
   let activity = String(before.activity ?? '')
   let next = before.next ?? null
@@ -105,10 +107,15 @@ export function applySceneChanges(previous, changes, nowMs = Date.now()) {
         break
       }
       case 'leave': {
-        const gone = (change.who ?? []).filter((name) => set.has(name))
-        if (gone.length === 0) { dropped.push({ change, reason: 'not-present' }); break }
+        const targets = change.who ?? []
+        const self = targets.filter((name) => locked.has(name))
+        const gone = targets.filter((name) => set.has(name) && !locked.has(name))
+        if (gone.length === 0) {
+          dropped.push({ change, reason: self.length > 0 ? 'self' : 'not-present' })
+          break
+        }
         for (const name of gone) set.delete(name)
-        applied.push(change)
+        applied.push({ ...change, who: gone })
         break
       }
       case 'move': {

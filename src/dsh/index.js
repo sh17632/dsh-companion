@@ -1366,7 +1366,9 @@ class Runtime {
       // 场景只由 analyzer 的变化事件驱动；空 changes 表示场景没变，这是正确行为
       const applyScene = this.config.analyzer?.applyScene !== false
       if (applyScene && analysis?.parsed) {
-        const next = applySceneChanges(previousScene, analysis.parsed.changes, now)
+        const next = applySceneChanges(previousScene, analysis.parsed.changes, now, {
+          protect: [this.profile?.name],
+        })
         const merged = { ...next.scene }
         if (analysis.parsed.together === true || analysis.parsed.together === false) {
           merged.together = analysis.parsed.together

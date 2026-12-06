@@ -101,6 +101,21 @@ test('场景变化：非法事件被丢弃，不污染状态', () => {
   assert.deepEqual(result.scene.present, ['千问'])
 })
 
+test('场景变化：她自己不能被 leave 掉', () => {
+  const base = { place: '奶茶店', present: ['何昊燃', '千问'], activity: '等奶茶', since: Date.now() }
+  const result = applySceneChanges(base, [{ type: 'leave', who: ['千问'] }], Date.now(), { protect: ['千问'] })
+  assert.deepEqual(result.scene.present, ['何昊燃', '千问'])
+  assert.equal(result.applied.length, 0)
+  assert.equal(result.dropped[0].reason, 'self')
+})
+
+test('场景变化：一次 leave 里同时有她和别人时，只移除别人', () => {
+  const base = { place: '奶茶店', present: ['何昊燃', '千问', '大肥鱼'], activity: '等奶茶', since: Date.now() }
+  const result = applySceneChanges(base, [{ type: 'leave', who: ['千问', '大肥鱼'] }], Date.now(), { protect: ['千问'] })
+  assert.deepEqual(result.scene.present, ['何昊燃', '千问'])
+  assert.deepEqual(result.applied[0].who, ['大肥鱼'])
+})
+
 test('场景变化：不改传入的状态对象', () => {
   const base = { place: '展馆', present: ['千问'], activity: '看展', since: Date.now() }
   const snapshot = JSON.stringify(base)
