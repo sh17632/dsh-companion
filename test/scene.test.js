@@ -72,10 +72,16 @@ test('场景变化：move 不再清空「接下来」', () => {
   assert.deepEqual(result.scene.next, ['准备去买奶茶'])
 })
 
-test('场景变化：intent 追加计划，不覆盖旧的', () => {
+test('场景变化：intent 是完整路线，整体替换并按「；」拆分', () => {
   const base = { place: '展馆', present: ['千问'], activity: '看展', next: ['回展厅把那半层看完'], since: Date.now() }
-  const result = applySceneChanges(base, [{ type: 'intent', text: '晚上去小摊' }], Date.now())
-  assert.deepEqual(result.scene.next, ['回展厅把那半层看完', '晚上去小摊'])
+  const result = applySceneChanges(base, [{ type: 'intent', text: '回展厅补完；江边拍照；公园转转' }], Date.now())
+  assert.deepEqual(result.scene.next, ['回展厅补完', '江边拍照', '公园转转'])
+})
+
+test('场景变化：intent 替换而不是追加，旧计划不会残留', () => {
+  const base = { place: '展馆', present: ['千问'], next: ['旧计划'], since: Date.now() }
+  const result = applySceneChanges(base, [{ type: 'intent', text: '新计划' }], Date.now())
+  assert.deepEqual(result.scene.next, ['新计划'])
 })
 
 test('场景变化：intent 空字符串清空所有计划', () => {

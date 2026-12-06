@@ -1137,7 +1137,11 @@ class Runtime {
         timeoutMs: cfg.timeoutMs,
       })
       const text = String(raw ?? '').trim()
-      const parsed = parseAnalysis(text, { maxChanges: cfg.maxChanges, maxChars: cfg.maxChars })
+      const parsed = parseAnalysis(text, {
+        maxChanges: cfg.maxChanges,
+        maxChars: cfg.maxChars,
+        intentsMaxChars: cfg.intentMaxChars ?? 80,
+      })
       return {
         at: new Date().toISOString(),
         ok: Boolean(parsed),

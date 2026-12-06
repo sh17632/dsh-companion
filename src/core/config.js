@@ -137,6 +137,8 @@ export const DEFAULTS = {
     shadow: false,
     maxChanges: 6,
     maxChars: 30,
+    // 「接下来」是完整路线，比单个事件长
+    intentMaxChars: 80,
     // 推理类模型的 reasoning 也算在 maxTokens 里：预算太小会导致正文为空或截断
     timeoutMs: 15000,
     maxTokens: 2000,
@@ -149,7 +151,7 @@ export const DEFAULTS = {
       '   {"type":"leave","who":["名字"]} 有人离开\n' +
       '   {"type":"move","who":["名字"],"to":"地方"} 换了地方\n' +
       '   {"type":"activity","who":["名字"],"text":"在做什么"} 换了活动\n' +
-      '   {"type":"intent","text":"准备去…"} 只是打算、还没动；取消意图写空字符串\n' +
+      '   {"type":"intent","text":"回展厅补完那半层；江边拍照；公园转转"} 接下来的完整路线，用「；」分隔；保留还没做的，别漏；取消计划写空字符串\n' +
       '   用名字（当前在场的人），不要写“用户/她/我”。只是打算去、还没动身，就写 intent，不要写 move。\n' +
       '3) together：两人现在是否在同一个空间。true / false / null（拿不准给 null）。\n' +
       '4) run.canon：这一轮她有没有说到关于她自己世界的稳定信息（家庭、朋友、工作、经历、物件、喜好）。\n' +
@@ -157,7 +159,8 @@ export const DEFAULTS = {
       '   - 临时状态、关于用户的事、事件流水、玩笑假设 → false\n' +
       '   - 拿不准 → true\n' +
       '   - 用户这轮在问她本人的事，就算她只答了很短一句，也要 true\n' +
-      '5) run.conflict：用户说的地点、在场的人、正在做的事，和 [当前场景] 明显不符时置 true，并在 run.note 写一句分歧。\n' +
+      '5) run.conflict：用户说**现在**的地点、在场的人、正在做的事，和 [当前场景] 明显不符时置 true，并在 run.note 写一句分歧。\n' +
+      '   他在提议或规划接下来（「我们去…吧」「等下去…」）属于 intent，不算冲突。\n' +
       '   这种情况下**不要**用 move/activity 去迁就他的说法，他自己说岔了。\n' +
       '输出格式：\n' +
       '{"emotion":{"delta":{"affection":0,"trust":0,"valence":0,"arousal":0,"dominance":0},"reason":"一句话"},"scene":{"changes":[]},"together":null,"run":{"canon":true,"conflict":false,"note":""}}\n' +

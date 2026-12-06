@@ -97,7 +97,7 @@ function timeSuffix(since, nowMs) {
  *
  * - join / leave 不动 since：人进出不等于情境换了
  * - move / activity 重置 since，但**不再清空「接下来」**：换个地方不等于计划作废
- * - intent 追加一条计划；空字符串表示清空全部
+ * - intent 是**完整路线**（用「；」分隔），整体替换；空字符串表示清空
  */
 export function applySceneChanges(previous, changes, nowMs = Date.now(), { protect = [] } = {}) {
   const before = migrateScene(previous)
@@ -147,13 +147,11 @@ export function applySceneChanges(previous, changes, nowMs = Date.now(), { prote
         break
       }
       case 'intent': {
+        // 完整路线，用「；」分隔；空字符串表示清空
         const text = String(change.text ?? '').trim()
-        if (!text) {
-          next = []
-          applied.push(change)
-          break
-        }
-        if (!next.includes(text)) next = [...next, text].slice(-3)
+        next = text
+          ? text.split(/[；;]/).map((item) => item.trim()).filter(Boolean).slice(0, 4)
+          : []
         applied.push(change)
         break
       }

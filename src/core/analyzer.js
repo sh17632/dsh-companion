@@ -78,7 +78,7 @@ function normalizeWho(value) {
 }
 
 /** 把模型给的 changes 规整成固定形状；形状不对的直接丢掉。 */
-export function normalizeChanges(input, { maxChanges = 6, maxChars = 30 } = {}) {
+export function normalizeChanges(input, { maxChanges = 6, maxChars = 30, intentsMaxChars = 80 } = {}) {
   const list = Array.isArray(input) ? input : []
   const out = []
   const dropped = []
@@ -108,12 +108,13 @@ export function normalizeChanges(input, { maxChanges = 6, maxChars = 30 } = {}) 
       }
     }
     if (type === 'intent') {
-      // 空字符串是合法输入：表示取消之前「准备去…」的意图
+      // 空字符串是合法输入：表示计划全部作废
       if (typeof item?.text !== 'string') {
         dropped.push({ change: item, reason: 'no-text' })
         continue
       }
-      change.text = item.text.trim().slice(0, maxChars)
+      // 完整路线可能比单个事件长
+      change.text = item.text.trim().slice(0, intentsMaxChars)
     }
     if (type === 'join' || type === 'leave') {
       if (change.who.length === 0) {
@@ -190,7 +191,7 @@ export function validateChanges(state, changes) {
  * 解析模型输出。
  * 任何一块缺失都不影响其他块；完全不是 JSON 时返回 null。
  */
-export function parseAnalysis(raw, { maxChanges = 6, maxChars = 30 } = {}) {
+export function parseAnalysis(raw, { maxChanges = 6, maxChars = 30, intentsMaxChars = 80 } = {}) {
   const data = parseJson(raw)
   if (!data || typeof data !== 'object') return null
 
@@ -198,7 +199,7 @@ export function parseAnalysis(raw, { maxChanges = 6, maxChars = 30 } = {}) {
   const rawChanges = Array.isArray(sceneInput)
     ? sceneInput
     : (Array.isArray(sceneInput?.changes) ? sceneInput.changes : [])
-  const normalized = normalizeChanges(rawChanges, { maxChanges, maxChars })
+  const normalized = normalizeChanges(rawChanges, { maxChanges, maxChars, intentsMaxChars })
 
   const together = data.together === true ? true : (data.together === false ? false : null)
 
