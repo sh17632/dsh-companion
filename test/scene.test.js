@@ -66,17 +66,29 @@ test('场景变化：join/leave 不重置 since，move/activity 重置', () => {
   assert.notEqual(moved.scene.since, since)
 })
 
-test('场景变化：move 会清掉「准备去」', () => {
-  const base = { place: '展馆', present: ['千问'], activity: '看展', next: '准备去买奶茶', since: Date.now() }
+test('场景变化：move 不再清空「接下来」', () => {
+  const base = { place: '展馆', present: ['千问'], activity: '看展', next: ['准备去买奶茶'], since: Date.now() }
   const result = applySceneChanges(base, [{ type: 'move', to: '奶茶店' }], Date.now())
-  assert.equal(result.scene.next, null)
+  assert.deepEqual(result.scene.next, ['准备去买奶茶'])
+})
+
+test('场景变化：intent 追加计划，不覆盖旧的', () => {
+  const base = { place: '展馆', present: ['千问'], activity: '看展', next: ['回展厅把那半层看完'], since: Date.now() }
+  const result = applySceneChanges(base, [{ type: 'intent', text: '晚上去小摊' }], Date.now())
+  assert.deepEqual(result.scene.next, ['回展厅把那半层看完', '晚上去小摊'])
+})
+
+test('场景变化：intent 空字符串清空所有计划', () => {
+  const base = { place: '展馆', present: ['千问'], next: ['看完这层', '去河边'], since: Date.now() }
+  const result = applySceneChanges(base, [{ type: 'intent', text: '' }], Date.now())
+  assert.deepEqual(result.scene.next, [])
 })
 
 test('场景变化：intent 只改「接下来」，不动 since', () => {
   const since = Date.now() - 60000
-  const base = { place: '展馆', present: ['千问'], activity: '看展', next: null, since }
+  const base = { place: '展馆', present: ['千问'], activity: '看展', next: [], since }
   const result = applySceneChanges(base, [{ type: 'intent', text: '准备去买奶茶' }], Date.now())
-  assert.equal(result.scene.next, '准备去买奶茶')
+  assert.deepEqual(result.scene.next, ['准备去买奶茶'])
   assert.equal(result.scene.since, since)
 })
 

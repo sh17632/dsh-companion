@@ -157,8 +157,10 @@ export const DEFAULTS = {
       '   - 临时状态、关于用户的事、事件流水、玩笑假设 → false\n' +
       '   - 拿不准 → true\n' +
       '   - 用户这轮在问她本人的事，就算她只答了很短一句，也要 true\n' +
+      '5) run.conflict：用户说的地点、在场的人、正在做的事，和 [当前场景] 明显不符时置 true，并在 run.note 写一句分歧。\n' +
+      '   这种情况下**不要**用 move/activity 去迁就他的说法，他自己说岔了。\n' +
       '输出格式：\n' +
-      '{"emotion":{"delta":{"affection":0,"trust":0,"valence":0,"arousal":0,"dominance":0},"reason":"一句话"},"scene":{"changes":[]},"together":null,"run":{"canon":true}}\n' +
+      '{"emotion":{"delta":{"affection":0,"trust":0,"valence":0,"arousal":0,"dominance":0},"reason":"一句话"},"scene":{"changes":[]},"together":null,"run":{"canon":true,"conflict":false,"note":""}}\n' +
       '[当前情绪] {emotion}\n' +
       '[当前场景] {scene}\n' +
       '[距上一条] {gap}\n' +

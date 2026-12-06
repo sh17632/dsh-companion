@@ -17,7 +17,7 @@ const ASK_LEVELS = ['none', 'one', 'ok']
 const SCENES = ['together', 'remote', 'unknown']
 const WILLINGNESS = ['high', 'normal', 'low']
 
-export function buildJudgePrompt({ userText, posture, recentReplies = [], candidates = [], history = [], signals = {}, peers = [], inbound = null, situation = '' }) {
+export function buildJudgePrompt({ userText, posture, recentReplies = [], candidates = [], history = [], signals = {}, peers = [], inbound = null, situation = '', sceneText = '' }) {
   const lines = [
     '判断这一轮该怎么回。只输出 JSON，不要写台词。',
     '',
@@ -27,6 +27,7 @@ export function buildJudgePrompt({ userText, posture, recentReplies = [], candid
     '- 用户在问事实 → mode: answer',
     '- 上一轮已经追问过 → 不要连续 ask',
     '- 如果用户这句话和最近对话里她说过的事实矛盾，或明显在纠正一个正确信息 → conflict: true，并在 conflictWith 写一句冲突点',
+    '- 用户说的地点、在场的人、正在做的事，如果和 [现在] 明显不一致 → conflict: true，conflictWith 写清分歧（例如“他说在博物馆，实际在奶茶店”）',
     '- 不要因为用户语气强硬就默认接受；拿不准时 conflict: false',
     '- 用户让你去问/联系另一个角色 → contact: {to, message}；否则 contact: null',
     '- contact.message 用你自己的身份写给对方；不要替用户自称，用户说“我…”时转成“他让我告诉你…”',
@@ -48,6 +49,7 @@ export function buildJudgePrompt({ userText, posture, recentReplies = [], candid
     recentReplies.length ? `上一轮她回复：${recentReplies[recentReplies.length - 1]} 字` : '',
     history.length ? `[最近对话]\n${history.map((item) => `${item.role === 'her' ? '她' : '你'}：${item.text}`).join('\n')}` : '',
     signals.lastWasQuestion !== undefined ? `[信号]\n上一轮她提问：${signals.lastWasQuestion ? '是' : '否'}\n距上一条：${signals.gapText ?? '刚聊过'}` : '',
+    sceneText ? `[现在]\n${sceneText}` : '',
     candidates.length ? `可选素材（用编号）：\n${candidates.map((item, index) => `${index}. ${item.text}`).join('\n')}` : '',
     inbound ? `这条消息来自「${inbound.fromLabel}」` : '',
     peers.length ? `可联系的角色：${peers.map((peer) => peer.label).join('、')}` : '',

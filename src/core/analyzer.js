@@ -207,12 +207,18 @@ export function parseAnalysis(raw, { maxChanges = 6, maxChars = 30 } = {}) {
   if (run && typeof run === 'object' && typeof run.canon === 'boolean') canon = run.canon
   else if (typeof data.canon === 'boolean') canon = data.canon
 
+  // 用户说的和场景不符时，模型应报冲突而不是改场景
+  const conflict = Boolean(run && typeof run === 'object' && run.conflict === true)
+  const conflictNote = conflict ? asString(run?.note).slice(0, 60) : ''
+
   return {
     emotion: normalizeEmotion(data.emotion),
     changes: normalized.changes,
     dropped: normalized.dropped,
     together,
     canon,
+    conflict,
+    conflictNote,
   }
 }
 

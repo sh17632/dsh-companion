@@ -59,11 +59,25 @@ export function mergeScene(previous, next, nowMs = Date.now()) {
   }
 }
 
-/** 把旧格式（situation 字符串）迁移成 place / activity。 */
+/** next 统一成字符串数组：计划可以有多条，短期的不会把长期的挤掉。 */
+export function normalizeNext(next) {
+  if (Array.isArray(next)) {
+    return next.map((item) => String(item ?? '').trim()).filter(Boolean).slice(-3)
+  }
+  const text = String(next ?? '').trim()
+  return text ? [text] : []
+}
+
+/** 把旧格式（situation 字符串 / next 字符串）迁移成新格式。 */
 export function migrateScene(raw) {
   const scene = raw && typeof raw === 'object' ? raw : {}
-  if (scene.place !== undefined || scene.activity !== undefined) return scene
-  return { ...scene, place: cleanSituation(scene.situation), activity: '', next: scene.next ?? null }
+  const out = { ...scene }
+  if (scene.place === undefined && scene.activity === undefined) {
+    out.place = cleanSituation(scene.situation)
+    out.activity = ''
+  }
+  out.next = normalizeNext(scene.next)
+  return out
 }
 
 function timeSuffix(since, nowMs) {
@@ -82,8 +96,8 @@ function timeSuffix(since, nowMs) {
  * 应用场景变化事件。纯函数，不改入参。
  *
  * - join / leave 不动 since：人进出不等于情境换了
- * - move / activity 重置 since，并清掉「准备去」
- * - intent 只改「接下来」，不重置 since
+ * - move / activity 重置 since，但**不再清空「接下来」**：换个地方不等于计划作废
+ * - intent 追加一条计划；空字符串表示清空全部
  */
 export function applySceneChanges(previous, changes, nowMs = Date.now(), { protect = [] } = {}) {
   const before = migrateScene(previous)
@@ -92,7 +106,7 @@ export function applySceneChanges(previous, changes, nowMs = Date.now(), { prote
   const locked = new Set((Array.isArray(protect) ? protect : [protect]).map((name) => String(name ?? '').trim()).filter(Boolean))
   let place = String(before.place ?? '')
   let activity = String(before.activity ?? '')
-  let next = before.next ?? null
+  let next = normalizeNext(before.next)
   let since = before.since ?? (place || activity ? nowMs : null)
   const applied = []
   const dropped = []
@@ -122,7 +136,6 @@ export function applySceneChanges(previous, changes, nowMs = Date.now(), { prote
         if (!change.to) { dropped.push({ change, reason: 'no-target' }); break }
         place = change.to
         since = nowMs
-        next = null
         applied.push(change)
         break
       }
@@ -130,12 +143,17 @@ export function applySceneChanges(previous, changes, nowMs = Date.now(), { prote
         if (!change.text) { dropped.push({ change, reason: 'no-text' }); break }
         activity = change.text
         since = nowMs
-        next = null
         applied.push(change)
         break
       }
       case 'intent': {
-        next = change.text ? change.text : null
+        const text = String(change.text ?? '').trim()
+        if (!text) {
+          next = []
+          applied.push(change)
+          break
+        }
+        if (!next.includes(text)) next = [...next, text].slice(-3)
         applied.push(change)
         break
       }
@@ -158,13 +176,14 @@ export function renderScene(scene, nowMs = Date.now()) {
   const present = Array.isArray(current.present) ? current.present.filter(Boolean) : []
   const place = String(current.place ?? '').trim()
   const activity = String(current.activity ?? '').trim()
-  const next = current.next ? String(current.next).trim() : ''
-  if (present.length === 0 && !place && !activity && !next) return ''
+  const nextList = normalizeNext(current.next)
+  if (present.length === 0 && !place && !activity && nextList.length === 0) return ''
   const lines = []
   if (present.length > 0) lines.push('- 在场：' + present.join('、'))
   if (place) lines.push('- 地点：' + place)
   if (activity) lines.push('- 正在：' + activity + timeSuffix(current.since, nowMs))
   else if (place && current.since) lines.push('- 待了：' + timeSuffix(current.since, nowMs).replace(/^（|）$/g, ''))
-  if (next) lines.push('- 接下来：' + next)
+  if (nextList.length > 0) lines.push('- 接下来：' + nextList.join('；'))
+  if (current.conflictNote) lines.push('- 注意：' + String(current.conflictNote) + '（以现场为准）')
   return lines.join('\n')
 }
