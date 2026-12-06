@@ -1382,32 +1382,18 @@ class Runtime {
       // 场景只由 analyzer 的变化事件驱动；空 changes 表示场景没变，这是正确行为
       const applyScene = this.config.analyzer?.applyScene !== false
       if (applyScene && analysis?.parsed) {
-        if (analysis.parsed.conflict) {
-          // 用户说的和现场不符：不许用他的说法改场景，只记下分歧供下一轮提示
-          analysis.sceneSkipped = 'conflict'
-          const note = analysis.parsed.conflictNote || '他说的和现场不一致'
-          this.sceneConflict = note
-          await writeJson(sceneFile, { ...previousScene, conflictNote: note, updatedAt: now }).catch(() => {})
-        } else {
-          const next = applySceneChanges(previousScene, analysis.parsed.changes, now, {
-            protect: [this.profile?.name],
-          })
-          const merged = { ...next.scene }
-          if (analysis.parsed.together === true || analysis.parsed.together === false) {
-            merged.together = analysis.parsed.together
-          } else if (previousScene?.together !== undefined) {
-            merged.together = previousScene.together
-          }
-          if (next.applied.length > 0) {
-            this.sceneConflict = null
-            merged.conflictNote = null
-          } else if (previousScene?.conflictNote) {
-            merged.conflictNote = previousScene.conflictNote
-          }
-          await writeJson(sceneFile, merged).catch(() => {})
-          analysis.sceneApplied = next.applied
-          analysis.sceneDropped = [...(analysis.parsed.dropped ?? []), ...next.dropped]
+        const next = applySceneChanges(previousScene, analysis.parsed.changes, now, {
+          protect: [this.profile?.name],
+        })
+        const merged = { ...next.scene }
+        if (analysis.parsed.together === true || analysis.parsed.together === false) {
+          merged.together = analysis.parsed.together
+        } else if (previousScene?.together !== undefined) {
+          merged.together = previousScene.together
         }
+        await writeJson(sceneFile, merged).catch(() => {})
+        analysis.sceneApplied = next.applied
+        analysis.sceneDropped = [...(analysis.parsed.dropped ?? []), ...next.dropped]
       }
 
       // 待确认的设定更新（保守规则：同关键词 + 换新措辞）

@@ -182,6 +182,5 @@ export function renderScene(scene, nowMs = Date.now()) {
   if (activity) lines.push('- 正在：' + activity + timeSuffix(current.since, nowMs))
   else if (place && current.since) lines.push('- 待了：' + timeSuffix(current.since, nowMs).replace(/^（|）$/g, ''))
   if (nextList.length > 0) lines.push('- 接下来：' + nextList.join('；'))
-  if (current.conflictNote) lines.push('- 注意：' + String(current.conflictNote) + '（以现场为准）')
   return lines.join('\n')
 }
