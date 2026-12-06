@@ -873,7 +873,10 @@ class Runtime {
         judgeRaw = String(raw ?? '').slice(0, 300)
         decision = normalizeDecision(parseJudge(raw))
         if (decision) {
-          if (!decision.scene || decision.scene === 'unknown') decision.scene = guessedScene
+          // 场景以运行时状态为准：analyzer 维护的 together 是权威的，
+          // 判断器只在场景没有定论时才自己猜
+          if (scene.together === true || scene.together === false) decision.scene = guessedScene
+          else if (!decision.scene || decision.scene === 'unknown') decision.scene = guessedScene
           if (parseInbound(userText)) decision.ask = 'none'
           if (parseInbound(userText) && !needsReply(userText)) decision.replyTo = ''
           if ((this.askMuteUntil ?? 0) >= this.turnCount || (this.questionStreak ?? 0) >= 2) decision.ask = 'none'
