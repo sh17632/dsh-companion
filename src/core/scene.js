@@ -59,13 +59,105 @@ export function mergeScene(previous, next, nowMs = Date.now()) {
   }
 }
 
+/** 把旧格式（situation 字符串）迁移成 place / activity。 */
+export function migrateScene(raw) {
+  const scene = raw && typeof raw === 'object' ? raw : {}
+  if (scene.place !== undefined || scene.activity !== undefined) return scene
+  return { ...scene, place: cleanSituation(scene.situation), activity: '', next: scene.next ?? null }
+}
+
+function timeSuffix(since, nowMs) {
+  const start = Number(since ?? 0)
+  if (!start) return ''
+  const at = new Date(start)
+  const hh = String(at.getHours()).padStart(2, '0')
+  const mm = String(at.getMinutes()).padStart(2, '0')
+  const minutes = Math.max(0, Math.round((nowMs - start) / 60000))
+  return minutes >= 60
+    ? `（从 ${hh}:${mm} 起，约 ${Math.floor(minutes / 60)} 小时）`
+    : `（从 ${hh}:${mm} 起，约 ${minutes} 分钟）`
+}
+
+/**
+ * 应用场景变化事件。纯函数，不改入参。
+ *
+ * - join / leave 不动 since：人进出不等于情境换了
+ * - move / activity 重置 since，并清掉「准备去」
+ * - intent 只改「接下来」，不重置 since
+ */
+export function applySceneChanges(previous, changes, nowMs = Date.now()) {
+  const before = migrateScene(previous)
+  const set = new Set(Array.isArray(before.present) ? before.present.filter(Boolean) : [])
+  let place = String(before.place ?? '')
+  let activity = String(before.activity ?? '')
+  let next = before.next ?? null
+  let since = before.since ?? (place || activity ? nowMs : null)
+  const applied = []
+  const dropped = []
+
+  for (const change of Array.isArray(changes) ? changes : []) {
+    switch (change?.type) {
+      case 'join': {
+        const fresh = (change.who ?? []).filter((name) => !set.has(name))
+        if (fresh.length === 0) { dropped.push({ change, reason: 'already-present' }); break }
+        for (const name of fresh) set.add(name)
+        applied.push(change)
+        break
+      }
+      case 'leave': {
+        const gone = (change.who ?? []).filter((name) => set.has(name))
+        if (gone.length === 0) { dropped.push({ change, reason: 'not-present' }); break }
+        for (const name of gone) set.delete(name)
+        applied.push(change)
+        break
+      }
+      case 'move': {
+        if (!change.to) { dropped.push({ change, reason: 'no-target' }); break }
+        place = change.to
+        since = nowMs
+        next = null
+        applied.push(change)
+        break
+      }
+      case 'activity': {
+        if (!change.text) { dropped.push({ change, reason: 'no-text' }); break }
+        activity = change.text
+        since = nowMs
+        next = null
+        applied.push(change)
+        break
+      }
+      case 'intent': {
+        next = change.text ? change.text : null
+        applied.push(change)
+        break
+      }
+      default: {
+        dropped.push({ change, reason: 'unknown-type' })
+      }
+    }
+  }
+
+  return {
+    scene: { place, present: [...set], activity, next, since, updatedAt: nowMs },
+    applied,
+    dropped,
+  }
+}
+
 /** 渲染 [现在] 区块；没有内容时返回空字符串。 */
 export function renderScene(scene, nowMs = Date.now()) {
-  const present = Array.isArray(scene?.present) ? scene.present.filter(Boolean) : []
-  const situation = formatSituation(scene, nowMs)
-  if (present.length === 0 && !situation) return ''
+  const current = migrateScene(scene)
+  const present = Array.isArray(current.present) ? current.present.filter(Boolean) : []
+  const place = String(current.place ?? '').trim()
+  const activity = String(current.activity ?? '').trim()
+  const next = current.next ? String(current.next).trim() : ''
+  if (present.length === 0 && !place && !activity && !next) return ''
   const lines = []
   if (present.length > 0) lines.push('- 在场：' + present.join('、'))
-  if (situation) lines.push('- 情景：' + situation)
+  if (place) lines.push('- 地点：' + place)
+  if (activity) lines.push('- 正在：' + activity + timeSuffix(current.since, nowMs))
+  else if (place && current.since) lines.push('- 待了：' + timeSuffix(current.since, nowMs).replace(/^（|）$/g, ''))
+  if (next) lines.push('- 接下来：' + next)
   return lines.join('\n')
 }

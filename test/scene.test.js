@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { detectScene, formatSituation, mergeScene, renderScene, sceneHint } from '../src/core/scene.js'
+import { applySceneChanges, detectScene, formatSituation, mergeScene, renderScene, sceneHint } from '../src/core/scene.js'
 
 test('场景：共处线索', () => {
   assert.equal(detectScene('手给你，摸吧'), 'together')
@@ -38,5 +38,72 @@ test('场景：合并时只在情景变化后重置 since', () => {
 test('场景：渲染在场与情景', () => {
   const text = renderScene({ present: ['你', '千问'], situation: '在火锅店', since: Date.now() - 60000 })
   assert.match(text, /在场：你、千问/)
-  assert.match(text, /情景：在火锅店/)
+  assert.match(text, /地点：在火锅店/)
+})
+
+test('场景：新格式渲染地点/正在/接下来', () => {
+  const text = renderScene({
+    present: ['何昊燃', '千问'],
+    place: '展馆二楼',
+    activity: '看老相机',
+    next: '准备去买奶茶',
+    since: Date.now() - 8 * 60000,
+  })
+  assert.match(text, /- 地点：展馆二楼/)
+  assert.match(text, /- 正在：看老相机（从 \d\d:\d\d 起，约 8 分钟）/)
+  assert.match(text, /- 接下来：准备去买奶茶/)
+})
+
+test('场景变化：join/leave 不重置 since，move/activity 重置', () => {
+  const since = Date.now() - 60000
+  const base = { place: '展馆', present: ['何昊燃', '千问'], activity: '看展', next: null, since }
+  const joined = applySceneChanges(base, [{ type: 'join', who: ['大肥鱼'] }], Date.now())
+  assert.equal(joined.scene.since, since)
+  assert.deepEqual(joined.scene.present, ['何昊燃', '千问', '大肥鱼'])
+
+  const moved = applySceneChanges(base, [{ type: 'move', who: ['千问'], to: '奶茶店' }], Date.now())
+  assert.equal(moved.scene.place, '奶茶店')
+  assert.notEqual(moved.scene.since, since)
+})
+
+test('场景变化：move 会清掉「准备去」', () => {
+  const base = { place: '展馆', present: ['千问'], activity: '看展', next: '准备去买奶茶', since: Date.now() }
+  const result = applySceneChanges(base, [{ type: 'move', to: '奶茶店' }], Date.now())
+  assert.equal(result.scene.next, null)
+})
+
+test('场景变化：intent 只改「接下来」，不动 since', () => {
+  const since = Date.now() - 60000
+  const base = { place: '展馆', present: ['千问'], activity: '看展', next: null, since }
+  const result = applySceneChanges(base, [{ type: 'intent', text: '准备去买奶茶' }], Date.now())
+  assert.equal(result.scene.next, '准备去买奶茶')
+  assert.equal(result.scene.since, since)
+})
+
+test('场景变化：空 changes 什么都不改（场景不变是正确行为）', () => {
+  const since = Date.now() - 60000
+  const base = { place: '展馆', present: ['千问'], activity: '看展', since }
+  const result = applySceneChanges(base, [], Date.now())
+  assert.equal(result.scene.place, '展馆')
+  assert.equal(result.scene.since, since)
+  assert.equal(result.applied.length, 0)
+})
+
+test('场景变化：非法事件被丢弃，不污染状态', () => {
+  const base = { place: '展馆', present: ['千问'], activity: '看展', since: Date.now() }
+  const result = applySceneChanges(base, [
+    { type: 'leave', who: ['不存在的人'] },
+    { type: 'move', who: ['千问'] },
+    { type: '乱写' },
+  ], Date.now())
+  assert.equal(result.applied.length, 0)
+  assert.equal(result.scene.place, '展馆')
+  assert.deepEqual(result.scene.present, ['千问'])
+})
+
+test('场景变化：不改传入的状态对象', () => {
+  const base = { place: '展馆', present: ['千问'], activity: '看展', since: Date.now() }
+  const snapshot = JSON.stringify(base)
+  applySceneChanges(base, [{ type: 'join', who: ['大肥鱼'] }], Date.now())
+  assert.equal(JSON.stringify(base), snapshot)
 })

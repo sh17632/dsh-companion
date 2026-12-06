@@ -18,7 +18,7 @@ import { canonPrompt, decideCanonClaim, isAboutUser, parseClaims } from '../core
 import { emotionHint, planFor, postureOf, renderPlan } from '../core/posture.js'
 import { pickAnchors, renderAnchors } from '../core/associate.js'
 import { LENGTH_CAPS, buildJudgePrompt, normalizeDecision, parseJudge, renderDecision, withAskGuard } from '../core/judge.js'
-import { cleanSituation, detectScene, mergeScene, renderScene, sceneHint } from '../core/scene.js'
+import { applySceneChanges, detectScene, migrateScene, renderScene, sceneHint } from '../core/scene.js'
 import { buildAnalyzerPrompt, describeChange, parseAnalysis, validateChanges } from '../core/analyzer.js'
 import { appendTurns, repeatedPhrases, trimTurns } from '../core/history.js'
 import { jaccard } from '../core/tokenize.js'
@@ -844,9 +844,11 @@ class Runtime {
     const plan = planFor(posture, { recent: this.recentPlans ?? [] })
     let decision = null
     const sceneFile = path.join(this.root, this.config.character.id, 'scene.json')
-    let scene = (await readJson(sceneFile).catch(() => null)) ?? {}
-    scene.situation = cleanSituation(scene.situation)
-    const guessedScene = detectScene((this.history ?? []).slice(-3).map((turn) => `${turn.user ?? turn.userText ?? ''} ${turn.assistant ?? turn.assistantText ?? ''}`).join('\n'))
+    let scene = migrateScene((await readJson(sceneFile).catch(() => null)) ?? null)
+    // 在不在同一空间：优先用 analyzer 上一轮的判断，其次才回落到关键词
+    const guessedScene = scene.together === true ? 'together'
+      : scene.together === false ? 'remote'
+        : detectScene((this.history ?? []).slice(-3).map((turn) => `${turn.user ?? turn.userText ?? ''} ${turn.assistant ?? turn.assistantText ?? ''}`).join('\n'))
     let judgePrompt = ''
     let judgeRaw = ''
     if (this.config.replyPlan?.useJudge !== false && this.complete) {
@@ -901,8 +903,7 @@ class Runtime {
     const suppressAsk = Boolean(inbound) || (this.questionStreak ?? 0) >= 2
     if ((scene.updatedAt ?? 0) < (this.lastAssistantAt ?? 0) && this.chain) {
       await Promise.race([this.chain, new Promise((resolve) => setTimeout(resolve, 1500))])
-      scene = await readJson(sceneFile).catch(() => null) ?? scene
-      scene.situation = cleanSituation(scene.situation)
+      scene = migrateScene((await readJson(sceneFile).catch(() => null)) ?? scene)
     }
     let planText = this.config.replyPlan?.enabled === false
       ? ''
@@ -1282,12 +1283,12 @@ class Runtime {
       dbg('loaded')
       const now = Date.now()
       const sceneFile = path.join(this.root, this.config.character.id, 'scene.json')
-      const previousScene = (await readJson(sceneFile).catch(() => null)) ?? null
-      // 影子分析：只记录判断，不写状态、不改行为
+      const previousScene = migrateScene((await readJson(sceneFile).catch(() => null)) ?? null)
+      // analyzer 负责理解这一轮发生了什么；场景由它维护，不再走抽取器
       const analysis = await this.analyzeTurn({ userText: turn.userText, assistantText, scene: previousScene })
       dbg('analyzed')
-      const sceneContext = previousScene?.situation
-        ? assistantText + '\n\n[当前场景]\n在场：' + (previousScene.present ?? []).join('、') + '\n情景：' + previousScene.situation
+      const sceneContext = previousScene?.place || previousScene?.activity
+        ? assistantText + '\n\n[当前场景]\n在场：' + (previousScene.present ?? []).join('、') + '\n地点：' + (previousScene.place ?? '') + '\n正在：' + (previousScene.activity ?? '')
         : assistantText
       let extracted
       try {
@@ -1315,9 +1316,19 @@ class Runtime {
         episodes: (extracted.episodes ?? []).length,
       }).catch(() => {})
 
-      if (extracted.scene) {
-        const previousScene = (await readJson(sceneFile).catch(() => null)) ?? {}
-        await writeJson(sceneFile, mergeScene(previousScene, extracted.scene, now)).catch(() => {})
+      // 场景只由 analyzer 的变化事件驱动；空 changes 表示场景没变，这是正确行为
+      const applyScene = this.config.analyzer?.applyScene !== false
+      if (applyScene && analysis?.parsed) {
+        const next = applySceneChanges(previousScene, analysis.parsed.changes, now)
+        const merged = { ...next.scene }
+        if (analysis.parsed.together === true || analysis.parsed.together === false) {
+          merged.together = analysis.parsed.together
+        } else if (previousScene?.together !== undefined) {
+          merged.together = previousScene.together
+        }
+        await writeJson(sceneFile, merged).catch(() => {})
+        analysis.sceneApplied = next.applied
+        analysis.sceneDropped = [...(analysis.parsed.dropped ?? []), ...next.dropped]
       }
 
       // 待确认的设定更新（保守规则：同关键词 + 换新措辞）
@@ -1334,7 +1345,11 @@ class Runtime {
 
       // 评价：LLM 优先，失败或没给出增量时回落到规则
       let appraisal = extracted.appraisal
-      if (this.appraiser) {
+      // analyzer 已经算了这一轮的情绪增量，就不再单独请评价器：一次调用干两件事
+      const analyzedEmotion = analysis?.parsed?.emotion
+      if (analyzedEmotion?.delta && Object.keys(analyzedEmotion.delta).length > 0) {
+        appraisal = { id: 'analyzer', delta: analyzedEmotion.delta, reason: analyzedEmotion.reason ?? '' }
+      } else if (this.appraiser) {
         try {
           const llmAppraisal = await this.appraiser.appraise({
             userText: turn.userText,
