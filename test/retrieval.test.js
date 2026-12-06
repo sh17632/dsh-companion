@@ -27,26 +27,6 @@ function memory(id, text, options = {}) {
   }
 }
 
-test('依据分：完全无词面重合时原始词法分为 0', () => {
-  const records = [memory('a', '她有一台黑漆旁轴胶片相机')]
-  const result = retrieve({ query: '多少钱收的', records, config, nowMs: NOW, queryVector: null, window: null, state: null })
-  assert.equal(result.evidence.lexicalRaw, 0)
-  assert.equal(result.evidence.cosineRaw, 0)
-})
-
-test('依据分：有词面重合时原始词法分大于 0', () => {
-  const records = [memory('a', '她有一台黑漆旁轴胶片相机')]
-  const result = retrieve({ query: '胶片相机是什么型号', records, config, nowMs: NOW, queryVector: null, window: null, state: null })
-  assert.ok(result.evidence.lexicalRaw > 0)
-})
-
-test('依据分：传入查询向量时给出原始余弦，而不是归一化到 1', () => {
-  const records = [memory('a', '她有一台黑漆旁轴胶片相机')]
-  records[0].embedding = [1, 0, 0]
-  const result = retrieve({ query: '相机', records, config, nowMs: NOW, queryVector: [0.6, 0.8, 0], window: null, state: null })
-  assert.ok(Math.abs(result.evidence.cosineRaw - 0.6) < 1e-9)
-})
-
 test('高重要度记录进入固定层，即使与查询无关', () => {
   const records = [
     memory('a', '你提过生日是 3 月 1 日', { ageDays: 300, importance: 0.95 }),

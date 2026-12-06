@@ -78,7 +78,9 @@ const MEMORY_KINDS = new Set(['fact', 'episode', 'commitment', 'reflection', 'ca
 const EMOTION_FIELDS = ['affection', 'trust', 'valence', 'arousal', 'dominance']
 
 /** 过滤掉 embedding 等内部字段，给界面用的公开视图。 */
-function currentValuesFrom(records) {
+function currentValuesFrom(records, profile = null) {
+  const herNames = [profile?.name].filter(Boolean)
+  const userNames = [profile?.playerName].filter(Boolean)
   const map = new Map()
   for (const record of records) {
     if (record.kind !== 'fact' || record.validTo || !record.predicate) continue
@@ -92,11 +94,19 @@ function currentValuesFrom(records) {
     .slice(0, 6)
     .map((record) => {
       const text = String(record.text)
-      const hasColon = /[：:]/.test(text)
+      // 锚点前缀里没有「谁」，主语只能从正文或写入时记下的 subject 判断
+      const body = text.replace(/^\[[^\]]*\]\s*/, '')
+      const derived = /^(用户|你)/.test(body) ? 'user'
+        : /^(我|她|本人)/.test(body) ? 'her'
+          : herNames.some((name) => body.startsWith(name)) ? 'her'
+            : userNames.some((name) => body.startsWith(name)) ? 'user'
+              : null
+      const subject = record.subject ?? derived
+      const hasColon = /[：:]/.test(body)
       const labels = { name: '名字', like: '喜欢', dislike: '讨厌', birthday: '生日', habit: '习惯', appointment: '约定' }
-      const label = hasColon ? text.split(/[：:]/)[0] : (labels[record.predicate] ?? '备注')
-      const value = hasColon ? text.split(/[：:]/).slice(1).join('：') : (record.value || text)
-      return { label, value }
+      const label = hasColon ? body.split(/[：:]/)[0] : (labels[record.predicate] ?? '备注')
+      const value = hasColon ? body.split(/[：:]/).slice(1).join('：') : (record.value || body)
+      return { label: subject ? `${label}（${subject === 'her' ? '她' : '你'}）` : label, value }
     })
 }
 
@@ -152,7 +162,8 @@ class Runtime {
     this.extractor = null
     this.writer = null
     this.text = ''
-    this.turn = null
+    // 待配对的本轮记录：连发时不能互相覆盖（单槽会让 A 的回复用 B 的输入去抽记忆）
+    this.pendingTurns = []
     this.typing = new Map()
     this.chain = Promise.resolve()
   }
@@ -782,14 +793,6 @@ class Runtime {
       window,
       state: this.state,
     })
-    // 影子记录「依据强度」：原始词法分 + 原始余弦，用来标定阈值后决定是否注入「把握」
-    void appendJsonl(path.join(this.root, this.config.character.id, 'evidence-log.jsonl'), {
-      at: new Date(now).toISOString(),
-      query: String(userText ?? '').slice(0, 60),
-      lexicalRaw: Math.round((result.evidence?.lexicalRaw ?? 0) * 1000) / 1000,
-      cosineRaw: Math.round((result.evidence?.cosineRaw ?? 0) * 1000) / 1000,
-      top: String(result.selected[0]?.record?.text ?? '').slice(0, 50),
-    }).catch(() => {})
     const dayFacts = window
       ? this.store.all()
           .filter((record) => !record.validTo)
@@ -944,7 +947,7 @@ class Runtime {
     const composed = compose({
       state: this.state,
       memories: displayRecords,
-      currentValues: currentValuesFrom(this.store.all()),
+      currentValues: currentValuesFrom(this.store.all(), this.profile),
       dayFacts,
       canon: canonItems,
       relations: this.store.all().filter((record) => record.predicate === 'relation' && !record.validTo).slice(0, 4),
@@ -959,12 +962,13 @@ class Runtime {
     for (const [key, at] of this.typing) {
       if (Date.now() - at > 60000) this.typing.delete(key)
     }
-    this.turn = {
+    this.pendingTurns.push({
       userText,
       sessionId: payload?.agent?.id ?? null,
       turn: payload?.turn ?? null,
       at: now,
-    }
+    })
+    if (this.pendingTurns.length > 20) this.pendingTurns.shift()
     // 最近一次注入落盘，便于核对规则是否真的进了提示词
     void writeJson(path.join(this.root, this.config.character.id, 'last-injection.json'), {
       at: new Date(now).toISOString(),
@@ -1260,8 +1264,8 @@ class Runtime {
 
   afterAssistant(event) {
     const assistantText = textOf(event?.data?.message)
-    const turn = this.turn
-    this.turn = null
+    // 按先来先配：连发时 A 的回复仍然拿到 A 的输入
+    const turn = this.pendingTurns?.shift() ?? null
     if (turn?.sessionId) this.typing.delete(String(turn.sessionId))
     if (!turn || !assistantText) return
     const shapeLines = assistantText.split(/\n+/).filter((line) => line.trim()).length || 1
@@ -1364,9 +1368,14 @@ class Runtime {
         const anchor = this.config.memory.anchorTags !== false && candidate.kind !== 'reflection'
           ? `[${names} — ${topic}] `
           : ''
+        const rawText = String(candidate.text ?? '')
+        const body = rawText.replace(/^\[[^\]]*\]\s*/, '')
+        // 主语在写入时定一次，避免渲染阶段再猜
+        const subject = /^(用户|你)/.test(body) ? 'user' : (/^(我|她|本人)/.test(body) ? 'her' : null)
         return {
           ...candidate,
           text: anchor + candidate.text,
+          subject,
           mood,
           source: { session: turn.sessionId, turn: turn.turn },
         }

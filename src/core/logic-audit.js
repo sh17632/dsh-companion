@@ -98,6 +98,7 @@ export function auditSession({
   state = null,
   scene = null,
   recentTurns = [],
+  character = null,
   config = DEFAULTS,
   now = Date.now(),
   staleCommitmentDays = 14,
@@ -107,18 +108,24 @@ export function auditSession({
   const findings = []
   const active = memories.filter((record) => record && !record.validTo)
 
-  // 1) [当前] 丢主语：原文有主语，但渲染用的 value 没主语，模型分不清是谁的
+  // 1) 有主语的事实可能被渲染成无主语：主语完全判断不出来时才算问题
+  const herNames = [character?.name].filter(Boolean)
+  const userNames = [character?.playerName].filter(Boolean)
   for (const record of active) {
     if (record.kind !== 'fact' || !record.predicate || record.predicate === 'relation') continue
-    const text = String(record.text ?? '')
-    const value = renderValue(record)
-    const textHasSubject = /(用户|我|她|他)/.test(text)
-    if (textHasSubject && !subjectOf(value)) {
+    if (record.subject === 'her' || record.subject === 'user') continue
+    const body = String(record.text ?? '').replace(/^\[[^\]]*\]\s*/, '')
+    const derived = /^(用户|你)/.test(body) ? 'user'
+      : /^(我|她|本人)/.test(body) ? 'her'
+        : herNames.some((name) => body.startsWith(name)) ? 'her'
+          : userNames.some((name) => body.startsWith(name)) ? 'user'
+            : null
+    if (!derived) {
       findings.push({
         level: 'warn',
         code: 'current-no-subject',
-        title: '有主语的事实被渲染成无主语的「当前」',
-        detail: `原文「${text}」→ 注入成「- ${record.predicate}：${value}」，主语丢失`,
+        title: '事实没有主语，注入「当前」时看不出说的是谁',
+        detail: `原文「${record.text}」→ 注入成「- ${record.predicate}：${renderValue(record)}」`,
       })
     }
   }

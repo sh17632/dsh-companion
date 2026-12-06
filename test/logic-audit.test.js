@@ -18,24 +18,34 @@ function canon(text) {
   return { kind: 'canon', predicate: null, validTo: null, text }
 }
 
-test('体检：原文有主语但渲染值没有，会报丢主语', () => {
+test('体检：主语能从正文判断出来时不报', () => {
   const result = auditSession({
     memories: [
-      fact({ text: '[千问, 何昊燃 — 不喜欢喝甜的] 我一般不喜欢喝甜的', value: '不喜欢喝甜的' }),
-      fact({ predicate: 'like', text: '用户喜欢/坚持要喂对方吃东西', value: '坚持喂对方吃东西' }),
+      fact({ text: '[千问 — 甜] 我不喜欢喝甜的', value: '不喜欢喝甜的' }),
+      fact({ predicate: 'like', text: '[千问 — 喂食] 用户喜欢喂对方吃东西', value: '坚持喂对方吃东西' }),
     ],
   })
-  assert.deepEqual(codes(result), ['current-no-subject', 'current-no-subject'])
-})
-
-test('体检：渲染值本身就带主语时不报', () => {
-  const result = auditSession({ memories: [fact({ text: '我一般不喜欢喝甜的', value: '她一般不喜欢喝甜的' })] })
   assert.deepEqual(codes(result), [])
 })
 
-test('体检：原文没有主语时不报', () => {
+test('体检：正文以她名字开头也能判断出主语', () => {
+  const result = auditSession({
+    memories: [fact({ text: '[千问, 何昊燃 — Qwen] 千问不喜欢被叫Qwen', value: '被称呼为Qwen' })],
+    character: { name: '千问', playerName: '何昊燃' },
+  })
+  assert.deepEqual(codes(result), [])
+})
+
+test('体检：写入时记下 subject 的，不再检查', () => {
+  const result = auditSession({
+    memories: [fact({ text: '喜欢喝全糖', value: '全糖', subject: 'her' })],
+  })
+  assert.deepEqual(codes(result), [])
+})
+
+test('体检：主语完全判断不出来时报警', () => {
   const result = auditSession({ memories: [fact({ text: '喜欢喝全糖', value: '全糖' })] })
-  assert.deepEqual(codes(result), [])
+  assert.deepEqual(codes(result), ['current-no-subject'])
 })
 
 test('体检：失效的记录不参与检查', () => {
@@ -182,7 +192,7 @@ test('体检：好感顶格会报 info', () => {
 test('体检：统计与排序正确（warn 在前）', () => {
   const result = auditSession({
     memories: [
-      fact({ text: '[千问 — 甜] 我不喜欢喝甜的', value: '不喜欢喝甜的' }),
+      fact({ text: '喜欢喝全糖', value: '全糖' }),
       { kind: 'commitment', validTo: null, text: '答应陪她去看海', createdAt: '2026-10-01T00:00:00.000Z' },
     ],
     state: { affection: 100, valence: 0.268, arousal: 0.793, labelId: 'neutral' },

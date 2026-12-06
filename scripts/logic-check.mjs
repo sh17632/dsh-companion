@@ -65,6 +65,7 @@ function loadSession(dir) {
     state: readJson(path.join(dir, 'state.json')),
     scene: readJson(path.join(dir, 'scene.json')),
     recentTurns: readJson(path.join(dir, 'recent-turns.json')) ?? [],
+    character: readJson(path.join(dir, 'character.json')),
   }
 }
 
