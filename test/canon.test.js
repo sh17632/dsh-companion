@@ -62,6 +62,36 @@ test('canon：注入到 [她的设定]', () => {
   assert.match(text, /可以编/)
 })
 
+test('canon：未确认的设定带「可以改口」标记', () => {
+  const state = createInitialState(config, NOW)
+  const { text } = compose({
+    state,
+    memories: [],
+    canon: [{ topic: '数码设备', text: '她的数码设备只有手机', origin: 'imagination' }],
+    config,
+    nowMs: NOW,
+  })
+  assert.match(text, /她的数码设备只有手机/)
+  assert.match(text, /可以改口/)
+})
+
+test('canon：已确认的设定不带标记', () => {
+  const state = createInitialState(config, NOW)
+  const { text } = compose({
+    state,
+    memories: [],
+    canon: [{ topic: '数码设备', text: '她的数码设备只有手机', origin: 'confirmed' }],
+    config,
+    nowMs: NOW,
+  })
+  assert.match(text, /她的数码设备只有手机/)
+  assert.ok(!text.includes('可以改口'))
+})
+
+test('canon：注入规则说明未确认的可以改口', () => {
+  assert.match(config.injection.imaginationRule, /提过一次/)
+})
+
 test('canon：无向量时用字面重合判断重复', () => {
   assert.equal(isDuplicateText('她有一个哥哥', '她有一个哥哥', 0.75), true)
   assert.equal(isDuplicateText('她家里做生意', '她妈妈管家里生意', 0.75), false)

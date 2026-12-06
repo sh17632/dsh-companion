@@ -177,5 +177,15 @@ export function retrieve({ query, records, config, nowMs = Date.now(), queryVect
     if (!take(candidate)) break
   }
 
-  return { selected, dropped: Math.max(0, scored.length - selected.length), candidates: scored.length }
+  // 原始分（不做归一化）：用来判断「这轮到底有没有依据」，
+  // 归一化后的分最高恒为 1，看不出相关程度
+  const lexicalRaw = lexical.reduce((max, hit) => Math.max(max, hit.score), 0)
+  const cosineRaw = [...vectorScores.values()].reduce((max, value) => Math.max(max, value), 0)
+
+  return {
+    selected,
+    dropped: Math.max(0, scored.length - selected.length),
+    candidates: scored.length,
+    evidence: { lexicalRaw, cosineRaw },
+  }
 }

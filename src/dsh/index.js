@@ -782,6 +782,14 @@ class Runtime {
       window,
       state: this.state,
     })
+    // 影子记录「依据强度」：原始词法分 + 原始余弦，用来标定阈值后决定是否注入「把握」
+    void appendJsonl(path.join(this.root, this.config.character.id, 'evidence-log.jsonl'), {
+      at: new Date(now).toISOString(),
+      query: String(userText ?? '').slice(0, 60),
+      lexicalRaw: Math.round((result.evidence?.lexicalRaw ?? 0) * 1000) / 1000,
+      cosineRaw: Math.round((result.evidence?.cosineRaw ?? 0) * 1000) / 1000,
+      top: String(result.selected[0]?.record?.text ?? '').slice(0, 50),
+    }).catch(() => {})
     const dayFacts = window
       ? this.store.all()
           .filter((record) => !record.validTo)
@@ -996,6 +1004,8 @@ class Runtime {
     return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((item) => ({
       topic: item.record.topic,
       text: item.record.text,
+      // 只有被确认过的设定才「必须沿用」；她自己编的只是「提过一次」
+      origin: item.record.source?.origin === 'confirmed' ? 'confirmed' : 'imagination',
     }))
   }
 
@@ -1232,12 +1242,14 @@ class Runtime {
       if (decision.action === 'merged') {
         await this.store.update(decision.existing.id, { validTo: new Date().toISOString() })
       }
+      // 同一个 topic 说第二遍 = 不是随口编的，升级为确认设定
+      const origin = decision.action === 'merged' ? 'confirmed' : 'imagination'
       await this.writer.write([{
         kind: 'canon',
         text: claim.text,
         topic: claim.topic,
         importance: 0.6,
-        source: { origin: 'imagination', topic: claim.topic },
+        source: { origin, topic: claim.topic },
       }])
       // 批内同步：同一轮后面的 claim 必须能看见这一条
       active.push({ kind: 'canon', text: claim.text, topic: claim.topic })

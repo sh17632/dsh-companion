@@ -160,7 +160,11 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
   }
   if (canon.length > 0) {
     lines.push(injection.canonTitle ?? '[她的设定]')
-    for (const item of canon) lines.push(`- ${item.topic ? `${item.topic}：` : ''}${item.text}`)
+    for (const item of canon) {
+      // 未确认的设定加标记，让她知道这句可以改口，而不是不可推翻的人设
+      const mark = item.origin === 'confirmed' ? '' : (injection.canonProvisionalMark ?? '（她提过一次，可以改口）')
+      lines.push(`- ${item.topic ? `${item.topic}：` : ''}${item.text}${mark}`)
+    }
     lines.push('')
   }
   if (currentValues.length > 0) {
