@@ -267,11 +267,16 @@ export const DEFAULTS = {
       trustHalfLifeDays: 30,
       affectionHalfLifeDays: 0,
     },
-    // 四个派生标签，按顺序取第一个命中；不存储
+    // 派生标签，按顺序取第一个命中；不存储。
+    // 必须覆盖整个值域 valence[-1,1] × arousal[0,1]，否则会落到 defaultLabel。
+    // 顺序有意义：先窄后宽，'flat' 作为中性兜底面放在正负情绪之间。
     labels: [
       { id: 'happy', label: '开心', valence: [0.35, 1], arousal: [0.45, 1] },
+      { id: 'cheerful', label: '雀跃', valence: [0.1, 1], arousal: [0.45, 1] },
       { id: 'calm', label: '平静', valence: [0.1, 1], arousal: [0, 0.45] },
+      { id: 'flat', label: '平淡', valence: [-0.15, 1], arousal: [0, 1] },
       { id: 'angry', label: '生气', valence: [-1, -0.25], arousal: [0.45, 1] },
+      { id: 'irked', label: '有点烦', valence: [-1, -0.15], arousal: [0.45, 1] },
       { id: 'sad', label: '难过', valence: [-1, -0.15], arousal: [0, 0.45] },
     ],
     defaultLabel: '平淡',

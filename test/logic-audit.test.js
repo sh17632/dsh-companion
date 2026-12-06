@@ -46,8 +46,16 @@ test('体检：失效的记录不参与检查', () => {
 })
 
 test('体检：情绪落在标签空洞里会报出来', () => {
+  // 默认标签表已覆盖全值域；这里用一张稀疏表模拟「有洞」的配置
+  const sparse = {
+    ...DEFAULTS,
+    emotion: {
+      ...DEFAULTS.emotion,
+      labels: [{ id: 'happy', label: '开心', valence: [0.35, 1], arousal: [0.45, 1] }],
+    },
+  }
   const state = { affection: 50, trust: 0.5, valence: 0.268, arousal: 0.793, dominance: 0.5, labelId: 'neutral' }
-  const result = auditSession({ memories: [], state, config: DEFAULTS })
+  const result = auditSession({ memories: [], state, config: sparse })
   assert.ok(codes(result).includes('emotion-label-gap'))
   const finding = result.findings.find((item) => item.code === 'emotion-label-gap')
   assert.ok(finding.detail.includes('valence=0.268'))
@@ -174,7 +182,7 @@ test('体检：好感顶格会报 info', () => {
 test('体检：统计与排序正确（warn 在前）', () => {
   const result = auditSession({
     memories: [
-      fact({ text: '我不喜欢喝甜的' }),
+      fact({ text: '[千问 — 甜] 我不喜欢喝甜的', value: '不喜欢喝甜的' }),
       { kind: 'commitment', validTo: null, text: '答应陪她去看海', createdAt: '2026-10-01T00:00:00.000Z' },
     ],
     state: { affection: 100, valence: 0.268, arousal: 0.793, labelId: 'neutral' },
