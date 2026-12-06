@@ -17,7 +17,7 @@ import { resolveConfig } from '../core/config.js'
 import { canonPrompt, conflictsWith, findSameTopic, isAboutUser, isDuplicateText, parseClaims } from '../core/canon.js'
 import { emotionHint, planFor, postureOf, renderPlan } from '../core/posture.js'
 import { pickAnchors, renderAnchors } from '../core/associate.js'
-import { LENGTH_CAPS, buildJudgePrompt, normalizeDecision, parseJudge, renderDecision } from '../core/judge.js'
+import { LENGTH_CAPS, buildJudgePrompt, normalizeDecision, parseJudge, renderDecision, withAskGuard } from '../core/judge.js'
 import { appendTurns, trimTurns } from '../core/history.js'
 import { jaccard } from '../core/tokenize.js'
 import { checkRate, inboundText, parseInbound, peersFromSessions, recordSend, resolvePeer } from '../core/bus.js'
@@ -520,19 +520,22 @@ class Runtime {
     if (strategy === 'llm') {
       return { extract: (input) => llm.extract(input).catch(() => heuristic.extract(input)) }
     }
+    // 闭包变量：extract 的 this 是抽取器对象，不是 Runtime
+    const extraction = this.config.extraction
     return {
       async extract(input) {
         const fallback = heuristic.extract(input)
         try {
           const result = await llm.extract(input)
           return {
-            facts: (result.facts ?? []).slice(0, this.config.extraction.maxFacts),
-            commitments: (result.commitments ?? []).slice(0, this.config.extraction.maxCommitments),
+            facts: (result.facts ?? []).slice(0, extraction.maxFacts),
+            commitments: (result.commitments ?? []).slice(0, extraction.maxCommitments),
             episodes: result.episodes ?? [],
             appraisal: result.appraisal ?? fallback.appraisal,
           }
-        } catch {
-          return fallback
+        } catch (error) {
+          this.logger?.warn?.('[companion] hybrid extraction failed: ' + (error?.message ?? error))
+          return { ...fallback, extractError: String(error?.message ?? error) }
         }
       },
     }
@@ -830,11 +833,16 @@ class Runtime {
         judgeRaw = String(raw ?? '').slice(0, 300)
         decision = normalizeDecision(parseJudge(raw))
         if (decision) {
+          if (parseInbound(userText)) decision.ask = 'none'
           if ((this.askMuteUntil ?? 0) >= this.turnCount || (this.questionStreak ?? 0) >= 2) decision.ask = 'none'
           if ((this.questionStreak ?? 0) >= 3) this.askMuteUntil = this.turnCount + 2
         }
-      } catch {
+      } catch (error) {
         decision = null
+        this.logger?.warn?.(`[companion] judge failed: ${error?.message ?? error}`)
+      }
+      if (!decision && judgeRaw) {
+        this.logger?.warn?.(`[companion] judge unparsed: ${judgeRaw.slice(0, 120)}`)
       }
     }
     if (decision) {
@@ -850,11 +858,13 @@ class Runtime {
     this.recentAnchors = [...(this.recentAnchors ?? []), ...finalAnchors.map((item) => item.text)].slice(-6)
     const anchorsText = renderAnchors(finalAnchors)
     const planWithPoint = { ...plan, emotionHint: emotionHint(this.state, posture) }
+    const inbound = parseInbound(userText)
+    const suppressAsk = Boolean(inbound) || (this.questionStreak ?? 0) >= 2
     const planText = this.config.replyPlan?.enabled === false
       ? ''
       : decision
         ? renderDecision(decision, planWithPoint)
-        : renderPlan(planWithPoint)
+        : withAskGuard(renderPlan(planWithPoint), suppressAsk)
     this.lastPlan = planWithPoint
     void writeJson(path.join(this.root, this.config.character.id, 'last-plan.json'), {
       at: new Date().toISOString(),

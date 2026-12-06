@@ -52,7 +52,7 @@ export function buildJudgePrompt({ userText, posture, recentReplies = [], candid
     `用户：${userText}`,
     '',
     '输出格式（必须包含 demand 和 willingness，不要输出 length）：',
-    '{"mode":"answer","demand":"some","willingness":"normal","search":false,"closing":false,"conflict":false,"conflictWith":"","ask":"ok","contact":null,"replyTo":"","topic":"","anchor":-1,"reason":"≤10字"}',
+    '{"mode":"answer","demand":"some","willingness":"normal","search":false,"closing":false,"conflict":false,"conflictWith":"","ask":"one","contact":null,"replyTo":"","topic":"","anchor":-1,"reason":"≤10字"}',
   ]
   return lines.filter(Boolean).join('\n')
 }
@@ -93,7 +93,7 @@ export function parseJudge(raw) {
       ? { to: String(data.contact.to).trim().slice(0, 120), message: String(data.contact.message ?? '').trim().slice(0, 300) }
       : null,
     replyTo: String(data.replyTo ?? '').trim().slice(0, 120),
-    ask: ASK_LEVELS.includes(data.ask) ? data.ask : 'ok',
+    ask: ASK_LEVELS.includes(data.ask) ? data.ask : 'one',
     topic,
     anchor,
     reason: String(data.reason ?? '').trim().slice(0, 30),
@@ -171,3 +171,11 @@ export function renderDecision(decision, plan) {
 }
 
 export { MODES, LENGTHS, DEMANDS, WILLINGNESS, LENGTH_CAPS }
+
+/** 兜底：判断器失败时，仍能在互通/连续追问场景压住提问。 */
+export function withAskGuard(text, suppress) {
+  const base = String(text ?? "")
+  if (!suppress || !base) return base
+  if (base.includes("不要提问")) return base
+  return base + "\n- 本轮不要提问；用陈述或反应代替。"
+}
