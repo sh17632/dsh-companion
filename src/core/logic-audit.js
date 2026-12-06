@@ -195,7 +195,8 @@ export function auditSession({
       if (seen.has(key)) continue
 
       const hits = negatedSharedGram(a, b)
-      if (hits.length > 0 && sharedCount(a, b) >= 2) {
+      // 共享词至少 3 个才判：只沾「喜欢」「更喜欢」这类高频词会大量误报
+      if (hits.length > 0 && sharedCount(a, b) >= 3) {
         seen.add(key)
         pairs.push({
           level: 'warn',

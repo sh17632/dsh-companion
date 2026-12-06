@@ -128,6 +128,16 @@ test('体检：共享词够多且一侧带否定，会提示疑似相反', () =>
   assert.ok(finding.detail.includes('喜欢'))
 })
 
+test('体检：只共享高频词（更喜欢）不报', () => {
+  const result = auditSession({
+    memories: [
+      canon('她更喜欢全画幅相机，觉得暗光表现好'),
+      fact({ text: '她不喜欢被叫「模型」，更喜欢别人叫她的名字' }),
+    ],
+  })
+  assert.ok(!codes(result).includes('text-contradiction-suspect'))
+})
+
 test('体检：只共享一个词时不报，避免误报', () => {
   const result = auditSession({
     memories: [canon('她叫千问，不喜欢被叫作Qwen'), fact({ text: '最喜欢郭芙蓉，想当侠女' })],
