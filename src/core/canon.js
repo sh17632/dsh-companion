@@ -10,19 +10,24 @@ import { jaccard } from './tokenize.js'
 
 const USER_PRONOUNS = ['你', '您', '你们', '你俩']
 
-/** 抽取提示词：只让她交代“自己的世界”。 */
+/**
+ * 设定抽取提示词：一次同时抽「她自己的世界」和「用户本人的稳定信息」。
+ * who 用来分槽：her 进 [她的设定]，user 进 [关于你]。
+ */
 export function canonPrompt(userText, assistantText) {
   return [
-    '判断下面这段对话里，她有没有说出关于“她自己世界”的设定（家庭、朋友、工作、经历、物件、喜好）。',
+    '判断下面这段对话里有没有值得长期记住的设定，分两类：',
+    '1) who="her"：她自己的世界（家庭、朋友、工作、经历、物件、喜好）；',
+    '2) who="user"：用户本人的稳定信息（有什么东西、做什么工作、住哪、养什么宠物、口味、习惯）。',
     '规则：',
-    '- 只提取关于她自己的稳定设定，不要提取用户的信息；',
     '- 不要提取临时状态（今天累了、现在饿了）；',
-    '- 含糊但稳定的说法也要提取，例如“家里做生意”“具体不想多说”；',
-    '- 宁可多提取一条稳定设定，也不要漏掉；',
+    '- 不要提取环境信息：地点、天气、光线明暗、当下的场景布置，这些属于场景，不属于设定；',
+    '- 不要提取“似乎”“可能”“好像”这类没把握的推测，只写确定的；',
     '- 不要提取已经在对话里发生过的具体事件；',
-    '- 每条给一个 topic（2-6 字）和一句 text（不超过 60 字）；',
+    '- 每条给一个 topic（2-6 字）和一句 text（不超过 60 字），用第三人称写清楚是谁；',
+    '- 用户改口是正常的，同 topic 写最新的那条即可；',
     '- 没有就给空数组。',
-    '只输出 JSON：{"claims":[{"topic":"家庭","text":"她爷爷在苏州开过一家茶馆"},{"topic":"家世","text":"她家里做生意，衣食住行都沾点"}]}',
+    '只输出 JSON：{"claims":[{"who":"her","topic":"家庭","text":"她爷爷在苏州开过一家茶馆"},{"who":"user","topic":"设备","text":"他有一台索尼 ZVE-10"}]}',
     '',
     '用户：' + String(userText ?? ''),
     '她：' + String(assistantText ?? ''),
@@ -39,6 +44,7 @@ export function parseClaims(raw) {
     if (!Array.isArray(data?.claims)) return []
     return data.claims
       .map((item) => ({
+        who: String(item?.who ?? '').trim() === 'user' ? 'user' : 'her',
         topic: String(item?.topic ?? '').trim().slice(0, 20),
         text: String(item?.text ?? '').trim().slice(0, 120),
       }))
@@ -76,4 +82,45 @@ export function findSameTopic(records, topic) {
     && record.topic
     && record.topic === topic,
   )
+}
+
+/**
+ * 决定一条 canon claim 该怎么落地。纯函数，写盘交给调用方。
+ *
+ * 关键约束：**只有同 topic 的记录才允许合并**。
+ * 之前按「全局最相似」合并，会让「馆里光线暗」覆盖掉「她喜欢全画幅」。
+ *
+ * @param {{
+ *   claim: { topic?: string, text?: string },
+ *   active: object[],
+ *   similarityOf: (record: object) => number,
+ *   thresholds: { dedupe: number, merge: number },
+ * }} input
+ * @returns {{ action: string, existing?: object }}
+ */
+export function decideCanonClaim({ claim, active = [], similarityOf, thresholds }) {
+  const text = String(claim?.text ?? '').trim()
+  const topic = String(claim?.topic ?? '').trim()
+  if (!text) return { action: 'skipped-empty' }
+  if (isAboutUser(text)) return { action: 'skipped-user' }
+
+  const measure = typeof similarityOf === 'function' ? similarityOf : (record) => jaccard(record?.text, text)
+  const dedupe = Number(thresholds?.dedupe ?? 0.75)
+  const merge = Number(thresholds?.merge ?? 0.45)
+
+  // 跟任何一条几乎一样 → 跳过（跨 topic 也一样，避免重复入库）
+  const closest = (active ?? [])
+    .map((record) => ({ record, similarity: measure(record) }))
+    .sort((a, b) => b.similarity - a.similarity)[0]
+  if (closest && closest.similarity >= dedupe) {
+    return { action: 'skipped-similar', existing: closest.record }
+  }
+
+  // 同 topic 才谈合并或冲突
+  const existing = findSameTopic(active, topic)
+  if (!existing) return { action: 'written' }
+
+  if (measure(existing) >= merge) return { action: 'merged', existing }
+  if (conflictsWith(existing, claim)) return { action: 'pending-conflict', existing }
+  return { action: 'skipped-duplicate', existing }
 }

@@ -109,7 +109,7 @@ export function planFor(posture, options = {}) {
 export function renderPlan(plan) {
   return [
     '[本轮表达]',
-    `- 长度：最多 ${plan.lines} 条，总字数不超过 ${plan.chars}`,
+    `- 长度：分成最多 ${plan.lines} 条消息（这是消息条数，不是段落数或行数），总字数不超过 ${plan.chars}`,
     `- 语气：${plan.tone}`,
     plan.emotionHint ? `- 情绪表现：${plan.emotionHint}` : '',
     '- 不要解释设定，不要每轮都追问；同一个梗不要连续两轮重复。',

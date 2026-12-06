@@ -8,19 +8,26 @@
  */
 import os from 'node:os'
 import fs from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import zlib from 'node:zlib'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 
 import { resolveConfig } from '../core/config.js'
-import { canonPrompt, conflictsWith, findSameTopic, isAboutUser, isDuplicateText, parseClaims } from '../core/canon.js'
+import { canonPrompt, decideCanonClaim, isAboutUser, parseClaims } from '../core/canon.js'
 import { emotionHint, planFor, postureOf, renderPlan } from '../core/posture.js'
 import { pickAnchors, renderAnchors } from '../core/associate.js'
 import { LENGTH_CAPS, buildJudgePrompt, normalizeDecision, parseJudge, renderDecision, withAskGuard } from '../core/judge.js'
-import { appendTurns, trimTurns } from '../core/history.js'
+import { applySceneChanges, detectScene, migrateScene, renderScene, sceneHint } from '../core/scene.js'
+import { buildAnalyzerPrompt, describeChange, parseAnalysis, validateChanges } from '../core/analyzer.js'
+import { collectDiagnostics } from './diagnostics.js'
+
+// 插件仓库根目录（src/dsh/index.js -> ../..），用于读版本号
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+import { appendTurns, repeatedPhrases, trimTurns } from '../core/history.js'
 import { jaccard } from '../core/tokenize.js'
-import { checkRate, inboundText, parseInbound, peersFromSessions, recordSend, resolvePeer } from '../core/bus.js'
+import { checkRate, inboundBody, inboundText, needsReply, parseInbound, peersFromSessions, recordSend, resolvePeer } from '../core/bus.js'
 import { createHeuristicExtractor } from '../core/extract.js'
 import { createLlmExtractor } from '../adapters/llm-extractor.js'
 import { createWriter, makeId, normalizeText } from '../core/memory-writer.js'
@@ -35,7 +42,7 @@ import {
   step as emotionStep,
 } from '../core/emotion.js'
 import { parseTimeWindow } from '../core/time.js'
-import { createFileStore, readJson, writeJson } from '../adapters/file-store.js'
+import { createFileStore, appendJsonl, readJson, writeJson } from '../adapters/file-store.js'
 import { createEmbeddingClient, createNullEmbedder } from '../adapters/embedding.js'
 import { createLlmAppraiser } from '../adapters/llm-appraiser.js'
 import {
@@ -76,10 +83,13 @@ const MEMORY_KINDS = new Set(['fact', 'episode', 'commitment', 'reflection', 'ca
 const EMOTION_FIELDS = ['affection', 'trust', 'valence', 'arousal', 'dominance']
 
 /** 过滤掉 embedding 等内部字段，给界面用的公开视图。 */
-function currentValuesFrom(records) {
+function currentValuesFrom(records, profile = null) {
+  const herNames = [profile?.name].filter(Boolean)
+  const userNames = [profile?.playerName].filter(Boolean)
   const map = new Map()
   for (const record of records) {
     if (record.kind !== 'fact' || record.validTo || !record.predicate) continue
+    if (record.predicate === 'relation') continue
     const key = String(record.predicate) + '|' + (record.entities ?? []).join(',')
     const previous = map.get(key)
     if (!previous || Date.parse(record.validFrom) > Date.parse(previous.validFrom)) map.set(key, record)
@@ -89,11 +99,19 @@ function currentValuesFrom(records) {
     .slice(0, 6)
     .map((record) => {
       const text = String(record.text)
-      const hasColon = /[：:]/.test(text)
+      // 锚点前缀里没有「谁」，主语只能从正文或写入时记下的 subject 判断
+      const body = text.replace(/^\[[^\]]*\]\s*/, '')
+      const derived = /^(用户|你)/.test(body) ? 'user'
+        : /^(我|她|本人)/.test(body) ? 'her'
+          : herNames.some((name) => body.startsWith(name)) ? 'her'
+            : userNames.some((name) => body.startsWith(name)) ? 'user'
+              : null
+      const subject = record.subject ?? derived
+      const hasColon = /[：:]/.test(body)
       const labels = { name: '名字', like: '喜欢', dislike: '讨厌', birthday: '生日', habit: '习惯', appointment: '约定' }
-      const label = hasColon ? text.split(/[：:]/)[0] : (labels[record.predicate] ?? '备注')
-      const value = hasColon ? text.split(/[：:]/).slice(1).join('：') : (record.value || text)
-      return { label, value }
+      const label = hasColon ? body.split(/[：:]/)[0] : (labels[record.predicate] ?? '备注')
+      const value = hasColon ? body.split(/[：:]/).slice(1).join('：') : (record.value || body)
+      return { label: subject ? `${label}（${subject === 'her' ? '她' : '你'}）` : label, value }
     })
 }
 
@@ -149,7 +167,8 @@ class Runtime {
     this.extractor = null
     this.writer = null
     this.text = ''
-    this.turn = null
+    // 待配对的本轮记录：连发时不能互相覆盖（单槽会让 A 的回复用 B 的输入去抽记忆）
+    this.pendingTurns = []
     this.typing = new Map()
     this.chain = Promise.resolve()
   }
@@ -186,12 +205,11 @@ class Runtime {
     const savedTurns = await readJson(this.turnsPath).catch(() => null)
     if (Array.isArray(savedTurns)) this.history = trimTurns(savedTurns, this.config.replyPlan?.historyTurns ?? 3)
     if (overrides?.extraction?.strategy) this.config.extraction.strategy = overrides.extraction.strategy
-
     this.complete = this.createComplete()
+    this.extractor = this.createExtractor()
     this.embedder = this.config.embedding.mode === 'external'
       ? createEmbeddingClient(this.config, { logger: this.logger })
       : createNullEmbedder()
-    this.extractor = this.createExtractor()
     this.writer = createWriter({
       config: this.config,
       store: this.store,
@@ -439,7 +457,23 @@ class Runtime {
     if (!item) throw new Error('pending not found')
     if (item.type === 'canon') {
       if (item.replaces) await this.store.update(item.replaces, { validTo: new Date().toISOString() })
-      await this.writer.write([{ kind: 'canon', text: item.text, topic: item.topic, importance: 0.6, source: { origin: 'imagination', topic: item.topic } }])
+      // 用户确认过的设定才算 confirmed
+      await this.writer.write([{ kind: 'canon', who: 'her', text: item.text, topic: item.topic, importance: 0.6, source: { origin: 'confirmed', topic: item.topic } }])
+      this.pending = this.pending.filter((pending) => pending.id !== item.id)
+      await writeJson(this.pendingPath, this.pending)
+      return this.personaGet()
+    }
+    if (item.type === 'relation') {
+      if (item.replaces) await this.store.update(item.replaces, { validTo: new Date().toISOString() })
+      await this.writer.write([{
+        kind: 'fact',
+        predicate: 'relation',
+        value: item.value,
+        text: item.text,
+        entities: item.entities ?? [],
+        importance: 0.8,
+        source: { origin: 'confirmed' },
+      }])
       this.pending = this.pending.filter((pending) => pending.id !== item.id)
       await writeJson(this.pendingPath, this.pending)
       return this.personaGet()
@@ -501,10 +535,12 @@ class Runtime {
   /** 用宿主 llm 做一次一次性补全；不可用时返回 null。 */
   createExtractor() {
     const strategy = this.config.extraction.strategy
-    if (strategy === 'heuristic') return createHeuristicExtractor(this.config)
+    const diag = (branch) => { try { writeFileSync(path.join(this.root, this.config.character.id, 'extractor-diag.json'), JSON.stringify({ at: new Date().toISOString(), strategy, hasPrompt: Boolean(this.config.extraction.llm?.prompt), hasComplete: Boolean(this.complete), branch })) } catch {} }
+    if (strategy === 'heuristic') { diag('heuristic-strategy'); return createHeuristicExtractor(this.config) }
     const prompt = this.config.extraction.llm?.prompt
     if (!prompt || !this.complete) {
       this.logger?.warn?.('[companion] llm extraction unavailable, falling back to heuristic')
+      diag('fallback-no-prompt-or-complete')
       return createHeuristicExtractor(this.config)
     }
     const heuristic = createHeuristicExtractor(this.config)
@@ -517,10 +553,10 @@ class Runtime {
       config: this.config,
       logger: this.logger,
     })
+    diag('llm-or-hybrid')
     if (strategy === 'llm') {
       return { extract: (input) => llm.extract(input).catch(() => heuristic.extract(input)) }
     }
-    // 闭包变量：extract 的 this 是抽取器对象，不是 Runtime
     const extraction = this.config.extraction
     return {
       async extract(input) {
@@ -532,6 +568,7 @@ class Runtime {
             commitments: (result.commitments ?? []).slice(0, extraction.maxCommitments),
             episodes: result.episodes ?? [],
             appraisal: result.appraisal ?? fallback.appraisal,
+            scene: result.scene ?? null,
           }
         } catch (error) {
           this.logger?.warn?.('[companion] hybrid extraction failed: ' + (error?.message ?? error))
@@ -812,6 +849,12 @@ class Runtime {
 
     const plan = planFor(posture, { recent: this.recentPlans ?? [] })
     let decision = null
+    const sceneFile = path.join(this.root, this.config.character.id, 'scene.json')
+    let scene = migrateScene((await readJson(sceneFile).catch(() => null)) ?? null)
+    // 在不在同一空间：优先用 analyzer 上一轮的判断，其次才回落到关键词
+    const guessedScene = scene.together === true ? 'together'
+      : scene.together === false ? 'remote'
+        : detectScene((this.history ?? []).slice(-3).map((turn) => `${turn.user ?? turn.userText ?? ''} ${turn.assistant ?? turn.assistantText ?? ''}`).join('\n'))
     let judgePrompt = ''
     let judgeRaw = ''
     if (this.config.replyPlan?.useJudge !== false && this.complete) {
@@ -823,6 +866,9 @@ class Runtime {
           candidates: baseAnchors,
           history,
           signals,
+          peers: await this.busPeers(),
+          inbound: parseInbound(userText),
+          sceneText: renderScene(scene, now),
         })
         const raw = await this.complete({
           system: '你是回复判断器，只输出 JSON。',
@@ -833,7 +879,12 @@ class Runtime {
         judgeRaw = String(raw ?? '').slice(0, 300)
         decision = normalizeDecision(parseJudge(raw))
         if (decision) {
+          // 场景以运行时状态为准：analyzer 维护的 together 是权威的，
+          // 判断器只在场景没有定论时才自己猜
+          if (scene.together === true || scene.together === false) decision.scene = guessedScene
+          else if (!decision.scene || decision.scene === 'unknown') decision.scene = guessedScene
           if (parseInbound(userText)) decision.ask = 'none'
+          if (parseInbound(userText) && !needsReply(userText)) decision.replyTo = ''
           if ((this.askMuteUntil ?? 0) >= this.turnCount || (this.questionStreak ?? 0) >= 2) decision.ask = 'none'
           if ((this.questionStreak ?? 0) >= 3) this.askMuteUntil = this.turnCount + 2
         }
@@ -860,11 +911,28 @@ class Runtime {
     const planWithPoint = { ...plan, emotionHint: emotionHint(this.state, posture) }
     const inbound = parseInbound(userText)
     const suppressAsk = Boolean(inbound) || (this.questionStreak ?? 0) >= 2
-    const planText = this.config.replyPlan?.enabled === false
+    if ((scene.updatedAt ?? 0) < (this.lastAssistantAt ?? 0) && this.chain) {
+      await Promise.race([this.chain, new Promise((resolve) => setTimeout(resolve, 1500))])
+      scene = migrateScene((await readJson(sceneFile).catch(() => null)) ?? scene)
+    }
+    let planText = this.config.replyPlan?.enabled === false
       ? ''
       : decision
         ? renderDecision(decision, planWithPoint)
         : withAskGuard(renderPlan(planWithPoint), suppressAsk)
+    if (planText && !decision) {
+      const hint = sceneHint(guessedScene)
+      if (hint) planText += '\n' + hint
+    }
+    if (planText) {
+      const repeat = repeatedPhrases(this.history, { turns: 3 })
+      if (repeat.length > 0) planText += '\n- 最近说过：' + repeat.map((phrase) => '「' + phrase + '」').join('、') + '；不要原句重复。'
+      const sceneText = renderScene(scene, now)
+      if (sceneText) planText += '\n[现在]\n' + sceneText
+    }
+    if (planText && inbound) {
+      planText += '\n- 这条消息是发给你的：涉及你的问题直接回答；不要转问对方。'
+    }
     this.lastPlan = planWithPoint
     void writeJson(path.join(this.root, this.config.character.id, 'last-plan.json'), {
       at: new Date().toISOString(),
@@ -890,9 +958,12 @@ class Runtime {
     const composed = compose({
       state: this.state,
       memories: displayRecords,
-      currentValues: currentValuesFrom(this.store.all()),
+      currentValues: currentValuesFrom(this.store.all(), this.profile),
       dayFacts,
       canon: canonItems,
+      profile: this.profileFor(userText),
+      gapText,
+      relations: this.store.all().filter((record) => record.predicate === 'relation' && !record.validTo).slice(0, 4),
       anchorsText,
       planText,
       config: this.config,
@@ -904,12 +975,14 @@ class Runtime {
     for (const [key, at] of this.typing) {
       if (Date.now() - at > 60000) this.typing.delete(key)
     }
-    this.turn = {
+    this.pendingTurns.push({
       userText,
       sessionId: payload?.agent?.id ?? null,
       turn: payload?.turn ?? null,
       at: now,
-    }
+      gapText,
+    })
+    if (this.pendingTurns.length > 20) this.pendingTurns.shift()
     // 最近一次注入落盘，便于核对规则是否真的进了提示词
     void writeJson(path.join(this.root, this.config.character.id, 'last-injection.json'), {
       at: new Date(now).toISOString(),
@@ -936,7 +1009,8 @@ class Runtime {
 
   canonFor(query) {
     const limit = this.config.memory?.canon?.injectLimit ?? 3
-    const records = this.store.all().filter((record) => record.kind === 'canon' && !record.validTo)
+    const records = this.store.all()
+      .filter((record) => record.kind === 'canon' && !record.validTo && record.who !== 'user')
     if (records.length === 0) return []
     const q = String(query ?? '')
     const scored = records.map((record) => {
@@ -949,7 +1023,26 @@ class Runtime {
     return scored.sort((a, b) => b.score - a.score).slice(0, limit).map((item) => ({
       topic: item.record.topic,
       text: item.record.text,
+      // 只有被确认过的设定才「必须沿用」；她自己编的只是「提过一次」
+      origin: item.record.source?.origin === 'confirmed' ? 'confirmed' : 'imagination',
     }))
+  }
+
+  /** 用户本人的稳定信息，单独一块注入，不跟她的设定混在一起。 */
+  profileFor(query) {
+    const limit = this.config.memory?.canon?.profileInjectLimit ?? 4
+    const records = this.store.all()
+      .filter((record) => record.kind === 'canon' && !record.validTo && record.who === 'user')
+    if (records.length === 0) return []
+    const q = String(query ?? '')
+    return records
+      .map((record) => ({
+        record,
+        score: (record.topic && q.includes(record.topic) ? 0.5 : 0) + (record.importance ?? 0.7) * 0.4,
+      }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map((item) => ({ topic: item.record.topic, text: item.record.text }))
   }
 
   async loadBusState() {
@@ -1000,7 +1093,8 @@ class Runtime {
       agent = found?.agent
     }
     if (!agent) return { ok: false, code: 'offline', detail: '对方会话不在线，消息没有发出去' }
-    const fromLabel = peers.find((peer) => peer.id === fromId)?.label ?? '另一个会话'
+    const sender = peers.find((peer) => peer.id === fromId)
+    const fromLabel = sender?.label ?? '另一个会话'
     agent.followup({
       id: randomUUID(),
       role: 'user',
@@ -1010,6 +1104,99 @@ class Runtime {
     this.busState = recordSend(this.busState, pair, now)
     await writeJson(path.join(this.root, 'bus-state.json'), this.busState).catch(() => {})
     return { ok: true, delivered: true, to: target.label }
+  }
+
+  /**
+   * 影子分析：读这一轮对话，产出情绪增量 / 场景变化 / 路由信号。
+   * 只返回判断结果，不写任何状态；失败一律返回 { ok:false }。
+   */
+  async analyzeTurn({ userText, assistantText, scene, gapText = '' }) {
+    const cfg = this.config.analyzer
+    if (!cfg?.enabled || !this.complete) return null
+    const emotion = {
+      affection: this.state?.affection,
+      trust: this.state?.trust,
+      valence: this.state?.valence,
+      arousal: this.state?.arousal,
+      dominance: this.state?.dominance,
+    }
+    const prompt = buildAnalyzerPrompt({
+      template: cfg.prompt,
+      userText,
+      assistantText,
+      emotion,
+      gapText,
+      scene: {
+        place: scene?.place ?? scene?.situation ?? '',
+        present: scene?.present ?? [],
+        activity: scene?.activity ?? '',
+        next: scene?.next ?? null,
+      },
+    })
+    const started = Date.now()
+    try {
+      const raw = await this.complete({
+        system: cfg.system,
+        user: prompt,
+        maxTokens: cfg.maxTokens,
+        timeoutMs: cfg.timeoutMs,
+      })
+      const text = String(raw ?? '').trim()
+      const parsed = parseAnalysis(text, {
+        maxChanges: cfg.maxChanges,
+        maxChars: cfg.maxChars,
+        intentsMaxChars: cfg.intentMaxChars ?? 80,
+      })
+      return {
+        at: new Date().toISOString(),
+        ok: Boolean(parsed),
+        parsed,
+        // 空输出通常是 reasoning 吃光了 maxTokens 预算
+        error: !text ? 'empty-output' : (parsed ? null : 'unparsed'),
+        raw: text.slice(0, 600),
+        promptChars: prompt.length,
+        ms: Date.now() - started,
+      }
+    } catch (error) {
+      return {
+        at: new Date().toISOString(),
+        ok: false,
+        parsed: null,
+        error: String(error?.message ?? error).slice(0, 300),
+        promptChars: prompt.length,
+        ms: Date.now() - started,
+      }
+    }
+  }
+
+  /**
+   * 把一次影子判断和实际 canon 结果写成一行 JSONL，供 30 轮后统计。
+   * 影子模式绝不应用 emotion / scene。
+   */
+  async recordAnalyzer({ analysis, scene, canonClaims }) {
+    const cfg = this.config.analyzer
+    if (!cfg?.enabled || !analysis) return
+    const parsed = analysis.parsed
+    const check = parsed ? validateChanges(scene ?? {}, parsed.changes) : { applied: [], dropped: [] }
+    const line = {
+      at: analysis.at,
+      shadow: cfg.shadow === true,
+      ok: analysis.ok,
+      error: analysis.error ?? null,
+      together: parsed?.together ?? null,
+      // null = 模型没给；true/false = 它的路由判断
+      canon: parsed?.canon ?? null,
+      canonClaims,
+      emotionDelta: parsed?.emotion?.delta ?? null,
+      changes: (parsed?.changes ?? []).map(describeChange),
+      valid: check.applied.map(describeChange),
+      dropped: check.dropped.map((item) => ({ reason: item.reason, change: item.change })),
+      parseDropped: (parsed?.dropped ?? []).map((item) => ({ reason: item.reason, change: item.change })),
+      ms: analysis.ms,
+      promptChars: analysis.promptChars,
+    }
+    if (!analysis.ok) line.raw = analysis.raw ?? null
+    await appendJsonl(path.join(this.root, this.config.character.id, 'analyzer-log.jsonl'), line)
   }
 
   async extractCanon(userText, assistantText) {
@@ -1023,8 +1210,9 @@ class Runtime {
         timeoutMs: 15000,
       })
       return { raw: String(raw ?? '').slice(0, 2000), claims: parseClaims(raw).slice(0, this.config.memory?.canon?.maxPerTurn ?? 2) }
-    } catch {
-      return []
+    } catch (error) {
+      this.logger?.warn?.(`[companion] canon extraction failed: ${error?.message ?? error}`)
+      return { raw: 'error: ' + String(error?.message ?? error).slice(0, 200), claims: [] }
     }
   }
 
@@ -1033,6 +1221,27 @@ class Runtime {
     const active = this.store.all().filter((record) => record.kind === 'canon' && !record.validTo)
     const canonCfg = this.config.memory?.canon ?? {}
     for (const claim of claims) {
+      // 用户的设定单独分槽：人会改口，同 topic 直接覆盖，不需要待确认
+      if (claim.who === 'user') {
+        const prior = active.find((record) =>
+          record.kind === 'canon' && record.who === 'user' && record.topic === claim.topic)
+        if (prior && normalizeText(prior.text) === normalizeText(claim.text)) {
+          decisions.push({ claim, action: 'skipped-similar', existing: prior.text })
+          continue
+        }
+        if (prior) await this.store.update(prior.id, { validTo: new Date().toISOString() })
+        await this.writer.write([{
+          kind: 'canon',
+          who: 'user',
+          topic: claim.topic,
+          text: claim.text,
+          importance: 0.7,
+          source: { origin: 'user-claim', topic: claim.topic },
+        }])
+        active.push({ kind: 'canon', who: 'user', text: claim.text, topic: claim.topic })
+        decisions.push({ claim, action: 'profile-written', existing: prior?.text })
+        continue
+      }
       if (isAboutUser(claim.text)) {
         decisions.push({ claim, action: 'skipped-user' })
         continue
@@ -1060,33 +1269,26 @@ class Runtime {
         }
         return jaccard(record.text, claim.text)
       }
-      const closest = active
-        .map((record) => ({ record, similarity: similarityOf(record) }))
-        .sort((a, b) => b.similarity - a.similarity)[0]
-      const useVector = Boolean(claimVector && closest?.record?.embedding)
-      const dedupeThreshold = useVector ? (canonCfg.dedupeCosine ?? 0.85) : (canonCfg.dedupeJaccard ?? 0.75)
-      const mergeThreshold = useVector ? (canonCfg.mergeCosine ?? 0.6) : (canonCfg.mergeJaccard ?? 0.45)
-      if (closest && closest.similarity >= dedupeThreshold) {
-        decisions.push({ claim, action: 'skipped-similar', existing: closest.record.text })
+      const useVector = Boolean(claimVector && active.some((record) => Array.isArray(record.embedding)))
+      const thresholds = {
+        dedupe: useVector ? (canonCfg.dedupeCosine ?? 0.85) : (canonCfg.dedupeJaccard ?? 0.75),
+        merge: useVector ? (canonCfg.mergeCosine ?? 0.6) : (canonCfg.mergeJaccard ?? 0.45),
+      }
+      const decision = decideCanonClaim({
+        claim,
+        active: active.filter((record) => record.who !== 'user'),
+        similarityOf,
+        thresholds,
+      })
+      if (decision.action === 'skipped-empty' || decision.action === 'skipped-user') {
+        decisions.push({ claim, action: decision.action })
         continue
       }
-      if (closest && closest.similarity >= mergeThreshold) {
-        await this.store.update(closest.record.id, { validTo: new Date().toISOString() })
-        await this.writer.write([{
-          kind: 'canon',
-          text: claim.text,
-          topic: claim.topic,
-          importance: 0.6,
-          source: { origin: 'imagination', topic: claim.topic },
-        }])
-        decisions.push({ claim, action: 'merged', existing: closest.record.text })
+      if (decision.action === 'skipped-similar' || decision.action === 'skipped-duplicate') {
+        decisions.push({ claim, action: decision.action, existing: decision.existing?.text })
         continue
       }
-      if (existing && !conflictsWith(existing, claim)) {
-        decisions.push({ claim, action: 'skipped-duplicate', existing: existing.text })
-        continue
-      }
-      if (existing && conflictsWith(existing, claim)) {
+      if (decision.action === 'pending-conflict') {
         const item = {
           id: makeId('pend'),
           type: 'canon',
@@ -1094,49 +1296,119 @@ class Runtime {
           topic: claim.topic,
           keys: [claim.topic],
           who: 'her',
-          replaces: existing.id,
-          reason: `与已有设定「${existing.text}」冲突`,
+          replaces: decision.existing.id,
+          reason: `与已有设定「${decision.existing.text}」冲突`,
           at: new Date().toISOString(),
         }
         this.pending = [...this.pending, item].slice(-50)
         await writeJson(this.pendingPath, this.pending)
-        decisions.push({ claim, action: 'pending-conflict', existing: existing.text })
+        decisions.push({ claim, action: 'pending-conflict', existing: decision.existing.text })
         continue
       }
+      // merged：先让旧的失效，再写新的
+      if (decision.action === 'merged') {
+        await this.store.update(decision.existing.id, { validTo: new Date().toISOString() })
+      }
+      // 同一个 topic 说第二遍 = 不是随口编的，升级为确认设定
+      const origin = decision.action === 'merged' ? 'confirmed' : 'imagination'
       await this.writer.write([{
         kind: 'canon',
+        who: 'her',
         text: claim.text,
         topic: claim.topic,
         importance: 0.6,
-        source: { origin: 'imagination', topic: claim.topic },
+        source: { origin, topic: claim.topic },
       }])
-      decisions.push({ claim, action: 'written' })
+      // 批内同步：同一轮后面的 claim 必须能看见这一条
+      active.push({ kind: 'canon', text: claim.text, topic: claim.topic })
+      decisions.push({ claim, action: decision.action, existing: decision.existing?.text })
     }
     return decisions
   }
 
   afterAssistant(event) {
     const assistantText = textOf(event?.data?.message)
-    const turn = this.turn
-    this.turn = null
+    // 按先来先配：连发时 A 的回复仍然拿到 A 的输入
+    const turn = this.pendingTurns?.shift() ?? null
     if (turn?.sessionId) this.typing.delete(String(turn.sessionId))
     if (!turn || !assistantText) return
     const shapeLines = assistantText.split(/\n+/).filter((line) => line.trim()).length || 1
     this.recentPlans = [...(this.recentPlans ?? []), { length: this.lastPlan?.length ?? 'normal', lines: shapeLines, chars: assistantText.length }].slice(-5)
     this.questionStreak = /[？?]\s*$/.test(assistantText.trim()) ? (this.questionStreak ?? 0) + 1 : 0
+    this.lastAssistantAt = Date.now()
     this.history = appendTurns(this.history ?? [], turn.userText, assistantText, this.config.replyPlan?.historyTurns ?? 3, turn.at ?? Date.now())
     void writeJson(this.turnsPath, this.history).catch(() => {})
+    // 完整聊天记录（最近 50 轮）：recent-turns 只留 3 轮给判断器用，这个给诊断/issue 用
+    const chatLimit = this.config.diagnostics?.chatLogTurns ?? 50
+    this.chatLog = [...(this.chatLog ?? []), {
+      at: new Date(turn.at ?? Date.now()).toISOString(),
+      sessionId: turn.sessionId ?? null,
+      user: String(turn.userText ?? ''),
+      her: String(assistantText ?? ''),
+    }].slice(-chatLimit)
+    void writeJson(path.join(this.root, this.config.character.id, 'chat-log.json'), this.chatLog).catch(() => {})
 
     this.enqueue(async () => {
+      const dbg = (stage) => void writeJson(path.join(this.root, this.config.character.id, 'last-post.json'), { at: new Date().toISOString(), stage }).catch(() => {})
+      dbg('start')
       await this.load()
+      dbg('loaded')
       const now = Date.now()
-      const extracted = await this.extractor.extract({
+      const sceneFile = path.join(this.root, this.config.character.id, 'scene.json')
+      const previousScene = migrateScene((await readJson(sceneFile).catch(() => null)) ?? null)
+      // analyzer 负责理解这一轮发生了什么；场景由它维护，不再走抽取器
+      const analysis = await this.analyzeTurn({
         userText: turn.userText,
         assistantText,
-        context: assistantText,
+        scene: previousScene,
+        gapText: turn.gapText ?? '',
       })
+      dbg('analyzed')
+      const sceneContext = previousScene?.place || previousScene?.activity
+        ? assistantText + '\n\n[当前场景]\n在场：' + (previousScene.present ?? []).join('、') + '\n地点：' + (previousScene.place ?? '') + '\n正在：' + (previousScene.activity ?? '')
+        : assistantText
+      let extracted
+      try {
+        extracted = await this.extractor.extract({
+          userText: turn.userText,
+          assistantText,
+          context: sceneContext,
+        })
+      } catch (error) {
+        dbg('extract-error: ' + String(error?.stack ?? error?.message ?? error).slice(0, 400))
+        throw error
+      }
+      dbg('extracted')
 
       await this.syncIdentity(extracted)
+      await writeJson(path.join(this.root, this.config.character.id, 'last-extract.json'), {
+        at: new Date().toISOString(),
+        strategy: this.config.extraction.strategy,
+        hasPrompt: Boolean(this.config.extraction.llm?.prompt),
+        scene: extracted.scene ?? null,
+        raw: extracted.raw ?? null,
+        failed: extracted.failed === true,
+        extractError: extracted.extractError ?? null,
+        facts: (extracted.facts ?? []).length,
+        episodes: (extracted.episodes ?? []).length,
+      }).catch(() => {})
+
+      // 场景只由 analyzer 的变化事件驱动；空 changes 表示场景没变，这是正确行为
+      const applyScene = this.config.analyzer?.applyScene !== false
+      if (applyScene && analysis?.parsed) {
+        const next = applySceneChanges(previousScene, analysis.parsed.changes, now, {
+          protect: [this.profile?.name],
+        })
+        const merged = { ...next.scene }
+        if (analysis.parsed.together === true || analysis.parsed.together === false) {
+          merged.together = analysis.parsed.together
+        } else if (previousScene?.together !== undefined) {
+          merged.together = previousScene.together
+        }
+        await writeJson(sceneFile, merged).catch(() => {})
+        analysis.sceneApplied = next.applied
+        analysis.sceneDropped = [...(analysis.parsed.dropped ?? []), ...next.dropped]
+      }
 
       // 待确认的设定更新（保守规则：同关键词 + 换新措辞）
       const candidatesPending = detectPending(this.profile, turn.userText)
@@ -1152,7 +1424,11 @@ class Runtime {
 
       // 评价：LLM 优先，失败或没给出增量时回落到规则
       let appraisal = extracted.appraisal
-      if (this.appraiser) {
+      // analyzer 已经算了这一轮的情绪增量，就不再单独请评价器：一次调用干两件事
+      const analyzedEmotion = analysis?.parsed?.emotion
+      if (analyzedEmotion?.delta && Object.keys(analyzedEmotion.delta).length > 0) {
+        appraisal = { id: 'analyzer', delta: analyzedEmotion.delta, reason: analyzedEmotion.reason ?? '' }
+      } else if (this.appraiser) {
         try {
           const llmAppraisal = await this.appraiser.appraise({
             userText: turn.userText,
@@ -1176,8 +1452,9 @@ class Runtime {
       }
 
       const mood = moodTag(this.state)
-      const candidates = [
-        ...(extracted.facts ?? []),
+      // 稳定属性归设定层：记忆层只接收关系，避免同一件事被写两遍、who 还打架
+      let candidates = [
+        ...(extracted.facts ?? []).filter((candidate) => candidate.predicate === 'relation'),
         ...(extracted.commitments ?? []),
         ...(extracted.episodes ?? []),
       ].map((candidate) => {
@@ -1186,14 +1463,25 @@ class Runtime {
         const anchor = this.config.memory.anchorTags !== false && candidate.kind !== 'reflection'
           ? `[${names} — ${topic}] `
           : ''
+        const rawText = String(candidate.text ?? '')
+        const body = rawText.replace(/^\[[^\]]*\]\s*/, '')
+        // 主语在写入时定一次，避免渲染阶段再猜
+        const subject = /^(用户|你)/.test(body) ? 'user' : (/^(我|她|本人)/.test(body) ? 'her' : null)
         return {
           ...candidate,
           text: anchor + candidate.text,
+          subject,
           mood,
-          source: { session: turn.sessionId, turn: turn.turn },
+          source: {
+            session: turn.sessionId,
+            turn: turn.turn,
+            // 来源分层：事件是发生过的，事实/约定是用户说的
+            origin: candidate.kind === 'episode' ? 'observed' : 'user-claim',
+          },
         }
       })
 
+      let canonClaims = 0
       if (this.config.memory?.canon?.enabled !== false) {
         const result = await this.extractCanon(turn.userText, assistantText)
         const decisions = result.claims.length > 0 ? await this.writeCanon(result.claims) : []
@@ -1203,7 +1491,10 @@ class Runtime {
           claims: result.claims,
           decisions,
         }).catch(() => {})
+        canonClaims = result.claims.length
       }
+      // 影子对比：把「路由判断」和「实际抽到的 claim 数」写在一起
+      await this.recordAnalyzer({ analysis, scene: previousScene, canonClaims }).catch(() => {})
 
       if (this.config.memory?.consolidateEnabled) {
         const stampFile = path.join(this.root, this.config.character.id, 'consolidated.json')
@@ -1217,6 +1508,62 @@ class Runtime {
             this.logger?.warn?.(`[companion] consolidation failed: ${error?.message ?? error}`)
           }
         }
+      }
+
+      const relationCandidates = candidates.filter((candidate) => candidate.predicate === 'relation')
+      if (relationCandidates.length > 0) {
+        const herName = String(this.profile?.name ?? '').trim()
+        // entities 统一为「对方是谁」：去掉她自己，也不接受代称
+        const partiesOf = (record) => (Array.isArray(record?.entities) ? record.entities : [])
+          .map((name) => String(name ?? '').trim())
+          .filter((name) => name && name !== herName && name !== '她' && name !== '我' && name !== '自己')
+        const activeRelations = this.store.all()
+          .filter((record) => record.predicate === 'relation' && !record.validTo)
+        const keep = []
+        for (const candidate of relationCandidates) {
+          const parties = partiesOf(candidate)
+          candidate.entities = parties
+          // 看不出是跟谁的关系：进待确认，不再猜成「你」
+          if (parties.length === 0) {
+            this.pending = [...this.pending, {
+              id: makeId('pend'),
+              type: 'relation',
+              text: candidate.text,
+              value: candidate.value ?? '',
+              entities: [],
+              keys: [String(candidate.value ?? '关系')],
+              who: 'her',
+              reason: '看不出这条关系是跟谁的',
+              at: new Date().toISOString(),
+            }].slice(-50)
+            await writeJson(this.pendingPath, this.pending)
+            continue
+          }
+          // 只跟「同一个人」的那条比较：一个人可以同时有恋人和朋友
+          const existing = activeRelations.find((record) =>
+            partiesOf(record).some((name) => parties.includes(name)))
+          if (!existing) { keep.push(candidate); continue }
+          if (String(existing.value ?? '') === String(candidate.value ?? '')) continue
+          if (candidate.explicit === true) {
+            await this.store.update(existing.id, { validTo: new Date().toISOString() })
+            keep.push(candidate)
+            continue
+          }
+          this.pending = [...this.pending, {
+            id: makeId('pend'),
+            type: 'relation',
+            text: candidate.text,
+            value: candidate.value ?? '',
+            entities: parties,
+            keys: [String(candidate.value ?? '关系')],
+            who: 'her',
+            replaces: existing.id,
+            reason: `与「${parties.join('、')}」的关系从「${existing.value ?? existing.text}」变成「${candidate.value ?? candidate.text}」`,
+            at: new Date().toISOString(),
+          }].slice(-50)
+          await writeJson(this.pendingPath, this.pending)
+        }
+        candidates = [...candidates.filter((candidate) => candidate.predicate !== 'relation'), ...keep]
       }
 
       if (candidates.length > 0) {
@@ -1485,6 +1832,15 @@ function createRpcHandler(runtime) {
           return rpcOk(await runtime.embeddingBackfill(payload ?? {}))
         case 'memory.export':
           return rpcOk(await runtime.memoryExport())
+        case 'diagnostics.export':
+          // 设置页「导出诊断包」：聊天记录 + 判断器 + 场景 + 日志打成一个 JSON
+          return rpcOk(collectDiagnostics({
+            sessionDir: path.join(runtime.root, runtime.config.character.id),
+            root: runtime.root,
+            pluginRoot: PLUGIN_ROOT,
+            chatLimit: Number(payload?.chatLimit) || 50,
+            logLimit: Number(payload?.logLimit) || 50,
+          }))
         case 'memory.import':
           return rpcOk(await runtime.memoryImport(payload ?? {}))
         case 'memory.consolidate':
@@ -1656,6 +2012,8 @@ function createManager(ctx, config) {
         })
       }
     }
+    const labelById = new Map(peersFromSessions(root, {}).map((peer) => [peer.id, peer.label]))
+    for (const item of results) item.label = labelById.get(item.id) ?? item.title
     results.sort((a, b) => (a.lastActive < b.lastActive ? 1 : -1))
     return { sessions: results.slice(0, 50) }
   }

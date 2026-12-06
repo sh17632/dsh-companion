@@ -32,8 +32,9 @@ test('分区标题与状态块都会渲染', () => {
 test('没有内容的区块不出现标题', () => {
   const state = createInitialState(config, NOW)
   const { text } = compose({ state, memories: [], config, nowMs: NOW })
-  assert.ok(!text.includes('[约定]'))
-  assert.ok(!text.includes('[她记得]'))
+  const headings = text.split('\n').filter((line) => /^\[.+\]$/.test(line.trim()))
+  assert.ok(!headings.includes('[约定]'))
+  assert.ok(!headings.includes('[她记得]'))
 })
 
 test('最近区块可配置为按时间正序', () => {
@@ -61,4 +62,62 @@ test('注入不超过配置预算', () => {
   const { text, tokens } = compose({ state, memories: many, config, nowMs: NOW })
   assert.ok(tokens <= config.injection.maxTokens)
   assert.ok(estimateTokens(text) <= config.injection.maxTokens)
+})
+
+test('注入：关系事实单独分区', () => {
+  const config = resolveConfig({ character: { id: 'x' } })
+  const state = createInitialState(config, NOW)
+  const memories = [
+    { id: 'r1', kind: 'fact', text: '他是千问的男朋友', createdAt: new Date(NOW).toISOString(), importance: 0.8 },
+    { id: 'r2', kind: 'fact', text: '她喜欢喝奶茶', createdAt: new Date(NOW).toISOString(), importance: 0.6 },
+  ]
+  const text = compose({ state, memories, config, nowMs: NOW }).text
+  assert.match(text, /\[关系\]/)
+  assert.match(text, /千问的男朋友/)
+  const factBlock = text.slice(text.indexOf('[她记得]'))
+  assert.doesNotMatch(factBlock, /千问的男朋友/)
+})
+
+test('注入：predicate=relation 不靠关键词也能进关系区', () => {
+  const config = resolveConfig({ character: { id: 'x' } })
+  const state = createInitialState(config, NOW)
+  const memories = [
+    { id: 'r3', kind: 'fact', text: '他俩是死党', predicate: 'relation', value: '死党', createdAt: new Date(NOW).toISOString(), importance: 0.8 },
+  ]
+  const text = compose({ state, memories, config, nowMs: NOW }).text
+  assert.match(text, /\[关系\]/)
+  assert.match(text, /死党/)
+  const factBlock = text.slice(text.indexOf('[她记得]'))
+  assert.doesNotMatch(factBlock, /死党/)
+})
+
+test('注入：想象与来源规则真的进了提示词', () => {
+  const config = resolveConfig({ character: { id: 'x' } })
+  const state = createInitialState(config, NOW)
+  const { text } = compose({ state, memories: [], config, nowMs: NOW })
+  assert.match(text, /\[关于你\] 是他自己说的/)
+  assert.match(text, /以事实为准/)
+})
+
+test('关系：按对方渲染成「谁 → 什么关系」', () => {
+  const config = resolveConfig({ character: { id: 'x' } })
+  const state = createInitialState(config, NOW)
+  const relations = [
+    { id: 'r1', kind: 'fact', text: '何昊燃是千问的男朋友', predicate: 'relation', value: '男朋友', entities: ['何昊燃'], createdAt: new Date(NOW).toISOString() },
+    { id: 'r2', kind: 'fact', text: '好朋友是鲸鱼娘', predicate: 'relation', value: '朋友', entities: ['鲸鱼娘'], createdAt: new Date(NOW).toISOString() },
+  ]
+  const text = compose({ state, memories: [], relations, config, nowMs: NOW }).text
+  assert.match(text, /何昊燃 → 男朋友/)
+  assert.match(text, /鲸鱼娘 → 朋友/)
+})
+
+test('关系：拿不到对方的名字时退回原文', () => {
+  const config = resolveConfig({ character: { id: 'x' } })
+  const state = createInitialState(config, NOW)
+  const relations = [
+    { id: 'r1', kind: 'fact', text: '她跟邻居相处得不错', predicate: 'relation', value: '邻居', entities: [], createdAt: new Date(NOW).toISOString() },
+  ]
+  const text = compose({ state, memories: [], relations, config, nowMs: NOW }).text
+  assert.match(text, /她跟邻居相处得不错/)
+  assert.doesNotMatch(text, /→/)
 })

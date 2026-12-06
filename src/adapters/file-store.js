@@ -145,3 +145,9 @@ export async function writeJson(file, value) {
   await fs.writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
   await fs.rename(tmp, file)
 }
+
+/** 追加一行 JSONL（用于逐轮诊断日志）。 */
+export async function appendJsonl(file, value) {
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.appendFile(file, `${JSON.stringify(value)}\n`, 'utf8')
+}

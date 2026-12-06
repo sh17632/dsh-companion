@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { checkRate, inboundText, parseInbound, peersFromSessions, recordSend, resolvePeer } from '../src/core/bus.js'
+import { checkRate, inboundBody, inboundText, needsReply, parseInbound, peersFromSessions, recordSend, resolvePeer } from '../src/core/bus.js'
 
 function fixture() {
   const sessions = fs.mkdtempSync(path.join(os.tmpdir(), 'bus-'))
@@ -53,4 +53,16 @@ test('互通：每分钟限流', () => {
   assert.equal(blocked.ok, false)
   assert.ok(blocked.retryAt > now)
   assert.equal(checkRate(state, 'a->b', now + 61_000, 2).ok, true)
+})
+
+test('互通：纯附和/道别不需要回', () => {
+  assert.equal(needsReply('[来自 千问]\n嗯。'), false)
+  assert.equal(needsReply('[来自 千问]\n好哦，我记住了。'), false)
+  assert.equal(needsReply('[来自 千问]\n早点睡吧。'), false)
+  assert.equal(needsReply('[来自 千问]\n你想吃什么？'), true)
+  assert.equal(needsReply('[来自 千问]\n我是千问。火锅不错，再问问你想吃什么。'), true)
+})
+
+test('互通：正文去头', () => {
+  assert.equal(inboundBody('[来自 千问]\n你好'), '你好')
 })

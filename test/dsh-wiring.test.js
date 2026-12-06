@@ -47,7 +47,7 @@ test('DSH 接线：pre-step 注入状态，assistant 事件后写入记忆', asy
     const preStep = handlers.get('agent/pre-step')
     assert.ok(preStep, 'pre-step listener registered')
 
-    await preStep({ messages: [message('我叫小明，我喜欢吉他')], agent: { id: 's1' }, turn: 1 }, next)
+    await preStep({ messages: [message('我叫小明，我特别喜欢吉他，周六一起去听音乐会')], agent: { id: 's1' }, turn: 1 }, next)
 
     const definition = contexts.find((item) => item.name === 'companion/state')
     assert.ok(definition, 'context provider registered')
@@ -60,7 +60,7 @@ test('DSH 接线：pre-step 注入状态，assistant 事件后写入记忆', asy
     })
     await manager.for('s1').chain
 
-    await preStep({ messages: [message('你还记得我喜欢什么吗')], agent: { id: 's1' }, turn: 2 }, next)
+    await preStep({ messages: [message('你还记得我说过吉他吗')], agent: { id: 's1' }, turn: 2 }, next)
     assert.match(definition.text({ agent: { id: 's1' } }), /吉他/)
 
     const stored = await fs.readFile(path.join(root, 'sessions', 's1', 'memories.jsonl'), 'utf8')

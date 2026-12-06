@@ -40,7 +40,7 @@ function orderItems(records, order) {
  *   nowMs?: number,
  * }} input
  */
-export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], lengthMode = 'normal', planText = '', anchorsText = '' }) {
+export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], relations = [], profile = [], gapText = '', lengthMode = 'normal', planText = '', anchorsText = '' }) {
   const injection = config.injection
   const records = toRecords(memories)
 
@@ -55,6 +55,8 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
     affection: Math.round(state.affection),
     style: expressionFor(state, config),
   }
+  // 距上一条隔了多久：让模型知道真实时间在走，避免一直停在同一个动作上
+  if (gapText && gapText !== '刚刚' && gapText !== '刚聊过') vars.gap = `（距上一条 ${gapText}）`
 
   const stateLines = []
   if (injection.stateTitle) stateLines.push(injection.stateTitle)
@@ -75,6 +77,8 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
       maxPartChars: config.messaging?.maxPartChars ?? 20,
       maxParts: config.messaging?.maxParts ?? 4,
     }))
+    // 想象/来源规则：这条以前是死配置，从没进过提示词
+    if (injection.imaginationRule) messagingLines.push(injection.imaginationRule)
     if (!planText) {
       if (lengthLine) messagingLines.push(lengthLine)
       if (injection.lengthVariation) messagingLines.push(injection.lengthVariation)
@@ -100,10 +104,18 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
   const fixedTokens = estimateTokens([...stateLines, ...messagingLines, guidance].join('\n'))
   let remaining = Math.max(0, injection.maxTokens - fixedTokens)
 
+  const relationshipPattern = new RegExp(injection.relationshipPattern ?? '男朋友|女朋友|情侣|恋人')
+  const isRelationship = (record) => record.kind === 'fact'
+    && (record.predicate === 'relation' || (!record.predicate && relationshipPattern.test(record.text)))
+  const relationshipFacts = (Array.isArray(relations) && relations.length > 0
+    ? relations
+    : records.filter(isRelationship)).slice(0, 4)
+  const mainRecords = records.filter((record) => !isRelationship(record))
   const blocks = []
   for (const section of injection.sections) {
+    const source = section.kinds.includes('fact') ? mainRecords : records
     const matched = orderItems(
-      records.filter((record) => section.kinds.includes(record.kind)),
+      source.filter((record) => section.kinds.includes(record.kind)),
       section.order ?? 'score',
     ).slice(0, section.limit ?? 6)
 
@@ -145,9 +157,27 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
     lines.push(anchorsText)
     lines.push('')
   }
+  if (relationshipFacts.length > 0) {
+    lines.push(injection.relationshipTitle ?? '[关系]')
+    for (const record of relationshipFacts) {
+      const parties = (Array.isArray(record.entities) ? record.entities : []).map(String).filter(Boolean)
+      // 写成「谁 → 什么关系」：平铺句子会让模型把「朋友」当成她和用户的关系
+      lines.push(parties.length > 0 && record.value ? `- ${parties.join('、')} → ${record.value}` : `- ${record.text}`)
+    }
+    lines.push('')
+  }
   if (canon.length > 0) {
     lines.push(injection.canonTitle ?? '[她的设定]')
-    for (const item of canon) lines.push(`- ${item.topic ? `${item.topic}：` : ''}${item.text}`)
+    for (const item of canon) {
+      // 未确认的设定加标记，让她知道这句可以改口，而不是不可推翻的人设
+      const mark = item.origin === 'confirmed' ? '' : (injection.canonProvisionalMark ?? '（她提过一次，可以改口）')
+      lines.push(`- ${item.topic ? `${item.topic}：` : ''}${item.text}${mark}`)
+    }
+    lines.push('')
+  }
+  if (profile.length > 0) {
+    lines.push(injection.profileTitle ?? '[关于你]')
+    for (const item of profile) lines.push(`- ${item.topic ? `${item.topic}：` : ''}${item.text}`)
     lines.push('')
   }
   if (currentValues.length > 0) {

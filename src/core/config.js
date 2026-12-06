@@ -45,8 +45,8 @@ export const DEFAULTS = {
     minChars: 2,
     minEpisodeChars: 12,
     maxFacts: 3,
-    // 规则抽取不产出事件摘要（原文已在会话日志里）；需要事件层时切 llm 策略
-    maxEpisodes: 0,
+    // 稳定属性已交给设定层，记忆层靠事件来承载「发生过什么」，所以必须开着
+    maxEpisodes: 2,
     maxCommitments: 2,
     truncate: { fact: 60, episode: 80, commitment: 60 },
     // 规则抽取：pattern 是字符串正则，取值组固定为 v
@@ -122,9 +122,54 @@ export const DEFAULTS = {
     ],
     llm: {
       system: '你是记忆抽取器。只输出 JSON，不要解释。',
-      prompt: '从下面这段对话里抽取值得长期记住的信息。只输出 JSON：\n{"facts":[{"text":"关于用户的稳定事实","value":"值","predicate":"name|like|dislike|birthday|habit","importance":0.6}],"commitments":[{"text":"约定","importance":0.8}],"episodes":[{"text":"这件事","importance":0.4}]}\n没有就返回空数组。\n用户：{user}\n她的回复：{context}',
+      prompt: '从下面这段对话里抽取值得长期记住的信息。只输出 JSON：\n{"relations":[{"text":"她跟某某是什么关系","value":"朋友|恋人|同事|亲属","entities":["对方是谁"],"importance":0.8,"explicit":false}],"commitments":[{"text":"约定","importance":0.8}],"episodes":[{"text":"这件事","importance":0.4}]}\n规则：\n- 只抽关系、约定、事件这三类。\n- 稳定属性（喜好、习惯、拥有物、职业、住处、口味）不在这里抽，设定层负责，不要输出。\n- 描述她与某人的关系时，value 写关系类型，entities 写对方是谁；\n- 只抽她自己和别人的关系。用户的同事、用户朋友的亲戚这类「用户和别人」的关系不属于她，不要抽。\n- 只有对话明确陈述关系变化时才 explicit:true；举例、玩笑、转述别人的话不算；\n- 关系没变就不要重复抽取。\n没有就返回空数组。\n用户：{user}\n她的回复：{context}',
       model: '',
     },
+  },
+
+  // 回合分析器：一次调用同时产出情绪增量、场景变化、路由信号。
+  // shadow=true 时只记录判断结果，不写状态、不改行为。
+  analyzer: {
+    enabled: true,
+    // 场景由 analyzer 的变化事件驱动；关掉就退回「场景不变」
+    applyScene: true,
+    // shadow 只影响日志措辞，不影响是否应用
+    shadow: false,
+    maxChanges: 6,
+    maxChars: 30,
+    // 「接下来」是完整路线，比单个事件长
+    intentMaxChars: 80,
+    // 推理类模型的 reasoning 也算在 maxTokens 里：预算太小会导致正文为空或截断
+    timeoutMs: 15000,
+    maxTokens: 2000,
+    system: '你是回合分析器。只输出 JSON，不要解释。',
+    prompt:
+      '读这一轮对话，只输出 JSON。\n' +
+      '1) emotion：这轮让她情绪怎么变（增量，不是绝对值）。affection -3~3，其余 -0.3~0.3；没有明显变化就都给 0。\n' +
+      '2) scene.changes：只报这一轮的变化，不要复述现在的场景；没有变化就给空数组。\n' +
+      '   {"type":"join","who":["名字"]} 有人进入\n' +
+      '   {"type":"leave","who":["名字"]} 有人离开\n' +
+      '   {"type":"move","who":["名字"],"to":"地方"} 换了地方\n' +
+      '   {"type":"activity","who":["名字"],"text":"在做什么"} 换了活动\n' +
+      '   {"type":"intent","text":"回展厅补完那半层；江边拍照；公园转转"} 接下来还没发生的计划，按先后顺序用「；」分隔；已经发生或正在做的不要再列；取消计划写空字符串\n' +
+      '   用名字（当前在场的人），不要写“用户/她/我”。只是打算去、还没动身，就写 intent，不要写 move。\n' +
+      '3) together：两人现在是否在同一个空间。true / false / null（拿不准给 null）。\n' +
+      '4) run.canon：这一轮她有没有说到关于她自己世界的稳定信息（家庭、朋友、工作、经历、物件、喜好）。\n' +
+      '   - 含糊但稳定的也算（“家里做生意”“不想多说”）→ true\n' +
+      '   - 临时状态、关于用户的事、事件流水、玩笑假设 → false\n' +
+      '   - 拿不准 → true\n' +
+      '   - 用户这轮在问她本人的事，就算她只答了很短一句，也要 true\n' +
+      '输出格式：\n' +
+      '{"emotion":{"delta":{"affection":0,"trust":0,"valence":0,"arousal":0,"dominance":0},"reason":"一句话"},"scene":{"changes":[]},"together":null,"run":{"canon":true}}\n' +
+      '[当前情绪] {emotion}\n' +
+      '[当前场景] {scene}\n' +
+      '[距上一条] {gap}\n' +
+      '用户：{user}\n' +
+      '她：{assistant}',
+  },
+
+  scene: {
+    followupWindowMs: 30000,
   },
 
   messaging: {
@@ -166,7 +211,7 @@ export const DEFAULTS = {
 
   memory: {
     anchorTags: true,
-    canon: { enabled: true, maxPerTurn: 2, injectLimit: 3, dedupeCosine: 0.85, dedupeJaccard: 0.75, mergeCosine: 0.6, mergeJaccard: 0.45 },
+    canon: { enabled: true, maxPerTurn: 2, injectLimit: 3, profileInjectLimit: 4, dedupeCosine: 0.85, dedupeJaccard: 0.75, mergeCosine: 0.6, mergeJaccard: 0.45 },
     // 超过 retentionDays 且重要度低于 minImportance 的事件会被软归档（validTo）
     retentionEnabled: false,
     retentionDays: 365,
@@ -228,11 +273,16 @@ export const DEFAULTS = {
       trustHalfLifeDays: 30,
       affectionHalfLifeDays: 0,
     },
-    // 四个派生标签，按顺序取第一个命中；不存储
+    // 派生标签，按顺序取第一个命中；不存储。
+    // 必须覆盖整个值域 valence[-1,1] × arousal[0,1]，否则会落到 defaultLabel。
+    // 顺序有意义：先窄后宽，'flat' 作为中性兜底面放在正负情绪之间。
     labels: [
       { id: 'happy', label: '开心', valence: [0.35, 1], arousal: [0.45, 1] },
+      { id: 'cheerful', label: '雀跃', valence: [0.1, 1], arousal: [0.45, 1] },
       { id: 'calm', label: '平静', valence: [0.1, 1], arousal: [0, 0.45] },
+      { id: 'flat', label: '平淡', valence: [-0.15, 1], arousal: [0, 1] },
       { id: 'angry', label: '生气', valence: [-1, -0.25], arousal: [0.45, 1] },
+      { id: 'irked', label: '有点烦', valence: [-1, -0.15], arousal: [0.45, 1] },
       { id: 'sad', label: '难过', valence: [-1, -0.15], arousal: [0, 0.45] },
     ],
     defaultLabel: '平淡',
@@ -261,21 +311,25 @@ export const DEFAULTS = {
     ageTemplate: '（{age}）',
     currentTitle: '[当前]',
     canonTitle: '[她的设定]',
-    imaginationRule: '- 记忆里没有的细节可以编，但要沿用 [她的设定]；关于用户的事只能来自记忆，不能编。\n- 不要每轮重复提同一个约定；用户没问时间或安排时，最多带一句。\n- 同一个梗、同一句口头禅不要连续两轮重复；不要每轮都提同一个爱好或食物。',
+    profileTitle: '[关于你]',
+    relationshipTitle: '[关系]',
+    canonProvisionalMark: '（她提过一次，可以改口）',
+    relationshipPattern: '男朋友|女朋友|情侣|恋人|伴侣|对象|前任|暗恋|表白|暧昧|关系',
+    imaginationRule: '- 记忆里没有的细节可以编，但要沿用 [她的设定]；标了“提过一次”的只是她之前的说法，可以改口或补充；关于用户的事只能来自记忆，不能编。\n- [关于你] 是他自己说的，可能不准；[现在] 和 [她记得] 是事实。两者冲突时以事实为准，可以轻轻点一下，别顺着假的前提往下编。\n- 不要每轮重复提同一个约定；用户没问时间或安排时，最多带一句。\n- 同一个梗、同一句口头禅不要连续两轮重复；不要每轮都提同一个爱好或食物。',
     dayTitle: '[那天]',
     stateTitle: '[她现在的状态]',
-    stateTemplate: '- 现在：{time}\n- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
+    stateTemplate: '- 现在：{time}{gap}\n- 心情：{mood}\n- 好感：{affection}\n- 表达：{style}',
     messagingTitle: '[发送方式]',
-    messagingTemplate: '- 口语，不用书面语；不写括号里的动作描写；不解释设定\n- 口吻、自称、口头禅按人设；不要客服腔，不要提自己是 AI\n- 记忆里没有的细节可以编，但要沿用 [她的设定]；关于用户的事只能来自记忆，不能编。',
+    messagingTemplate: '- 口语，不用书面语；不写括号里的动作描写；不解释设定\n- 只输出她最终要说的话；不要草稿、自我检查或英文说明\n- 口吻、自称、口头禅按人设；不要客服腔，不要提自己是 AI',
     emojiTemplate: '- 整轮回复最多一个 emoji（不是每条一个），直接写字符（如 😊 😤 🥺），不要用「[表情]」或文字描述代替；不要每句都带',
     lengthTemplates: {
-      short: '- 本轮短一点：1–2 条，总字数 ≤25，可以只有「嗯」「好」',
-      normal: '- 本轮正常：2–3 条，每条 ≤{maxPartChars} 字',
-      long: '- 本轮长一点：1–2 条，每条 40–80 字',
+      short: '- 本轮短一点：1–2 条消息，总字数 ≤25，可以只有「嗯」「好」',
+      normal: '- 本轮正常：2–3 条消息，每条 ≤{maxPartChars} 字',
+      long: '- 本轮长一点：1–2 条消息，每条 40–80 字',
     },
     lengthVariation: '- 句长要有变化；不要连续两轮重复同一句收尾。',
     emojiOffTemplate: '- 不要使用 emoji 或颜文字。',
-    adultTemplate: '- 这是成年人之间的私密对话，可以描写亲密与情欲。\n- 仍然保持人设：有情绪、有铺垫，不要写成说明书。\n- 不涉及未成年人、真实人物、非自愿、违法行为。',
+    adultTemplate: '- 这是成年人之间的对话，可以描写亲密与情欲。\n- 仍然保持人设：有情绪、有铺垫，不要写成说明书。\n- 不涉及未成年人、真实人物、非自愿、违法行为。',
     guidance:
       '以上是记忆与状态，不是本轮对话；优先采信注入内容；不要复述记忆。',
   },

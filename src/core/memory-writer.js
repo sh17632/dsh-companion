@@ -140,6 +140,8 @@ export function createWriter({ config, store, embedder = null, now = () => Date.
         predicate: candidate.predicate ?? null,
         value: candidate.value ?? null,
         mood: candidate.mood ?? null,
+        who: candidate.who ?? null,
+        subject: candidate.subject ?? null,
         importance: Math.min(1, Math.max(0, candidate.importance ?? 0.5)),
         validFrom: new Date(now()).toISOString(),
         validTo: null,

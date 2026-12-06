@@ -58,21 +58,28 @@ export function createLlmExtractor({ chat, config, logger = console }) {
     const raw = await chat(messages)
     const data = parseJson(raw)
     if (!data) {
-      logger?.warn?.('[companion] llm extractor returned non-JSON output')
-      return { facts: [], commitments: [], episodes: [], appraisal: null }
+      logger?.warn?.('[companion] llm extractor returned non-JSON output: ' + String(raw ?? '').slice(0, 200))
+      return { facts: [], commitments: [], episodes: [], appraisal: null, scene: null, raw: String(raw ?? '').slice(0, 800), failed: true }
     }
 
-    const facts = (Array.isArray(data.facts) ? data.facts : [])
+    // 关系单独一组；稳定属性（喜好/习惯/拥有物）交给设定层，这里不再产出
+    const relations = [
+      ...(Array.isArray(data.relations) ? data.relations : []),
+      ...(Array.isArray(data.facts) ? data.facts.filter((item) => asString(item?.predicate) === 'relation') : []),
+    ]
       .map((item) => ({
         kind: 'fact',
         text: asString(item?.text ?? item?.value),
         entities: Array.isArray(item?.entities) ? item.entities.map(String) : [],
-        predicate: asString(item?.predicate) || null,
+        predicate: 'relation',
         value: asString(item?.value),
-        importance: Number.isFinite(Number(item?.importance)) ? Number(item.importance) : 0.6,
+        importance: Number.isFinite(Number(item?.importance)) ? Number(item.importance) : 0.8,
+        explicit: item?.explicit === true,
       }))
       .filter((item) => item.text)
       .slice(0, extraction.maxFacts)
+
+    const facts = relations
 
     const commitments = (Array.isArray(data.commitments) ? data.commitments : [])
       .map((item) => ({
@@ -106,7 +113,14 @@ export function createLlmExtractor({ chat, config, logger = console }) {
         }
       : null
 
-    return { facts, commitments, episodes, appraisal }
+    const scene = data.scene && typeof data.scene === 'object'
+      ? {
+          present: Array.isArray(data.scene.present) ? data.scene.present.map(String) : [],
+          situation: asString(data.scene.situation),
+        }
+      : null
+
+    return { facts, commitments, episodes, appraisal, scene, raw: String(raw ?? '').slice(0, 800) }
   }
 
   return { extract }

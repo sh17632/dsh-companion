@@ -14,9 +14,10 @@ const MODES = ['answer', 'react', 'ask', 'share', 'deflect']
 const LENGTHS = ['tiny', 'short', 'normal', 'long']
 const DEMANDS = ['high', 'some', 'none']
 const ASK_LEVELS = ['none', 'one', 'ok']
+const SCENES = ['together', 'remote', 'unknown']
 const WILLINGNESS = ['high', 'normal', 'low']
 
-export function buildJudgePrompt({ userText, posture, recentReplies = [], candidates = [], history = [], signals = {}, peers = [], inbound = null }) {
+export function buildJudgePrompt({ userText, posture, recentReplies = [], candidates = [], history = [], signals = {}, peers = [], inbound = null, situation = '', sceneText = '' }) {
   const lines = [
     '判断这一轮该怎么回。只输出 JSON，不要写台词。',
     '',
@@ -26,10 +27,12 @@ export function buildJudgePrompt({ userText, posture, recentReplies = [], candid
     '- 用户在问事实 → mode: answer',
     '- 上一轮已经追问过 → 不要连续 ask',
     '- 如果用户这句话和最近对话里她说过的事实矛盾，或明显在纠正一个正确信息 → conflict: true，并在 conflictWith 写一句冲突点',
+    '- 用户说的地点、在场的人、正在做的事，如果和 [现在] 明显不一致 → conflict: true，conflictWith 写清分歧（例如“他说在博物馆，实际在奶茶店”）',
     '- 不要因为用户语气强硬就默认接受；拿不准时 conflict: false',
     '- 用户让你去问/联系另一个角色 → contact: {to, message}；否则 contact: null',
     '- contact.message 用你自己的身份写给对方；不要替用户自称，用户说“我…”时转成“他让我告诉你…”',
-    '- 这条消息来自另一个角色 → replyTo: 发件人 label；否则 replyTo: ""',
+    '- 这条消息来自另一个角色 → replyTo: 发件人 label；如果对方只是附和、确认或道别，不填 replyTo',
+    '- 判断 scene：最近几轮在同一空间（摸/抱/在身边）→ together；明确异地/电话/发消息 → remote；拿不准 → unknown',
     '- 判断 ask（本轮能不能提问）：用户只是附和、上一轮已问过、在收尾 → none；需要澄清关键信息 → one；正常 → ok',
     '- 例：用户让你转告“我是她男朋友” → message 写“他让我告诉你，他是你男朋友”，不要写成“我是你男朋友”',
     '- 双方在道别、收尾，或连续两轮只是「嗯/好」→ closing: true',
@@ -46,13 +49,14 @@ export function buildJudgePrompt({ userText, posture, recentReplies = [], candid
     recentReplies.length ? `上一轮她回复：${recentReplies[recentReplies.length - 1]} 字` : '',
     history.length ? `[最近对话]\n${history.map((item) => `${item.role === 'her' ? '她' : '你'}：${item.text}`).join('\n')}` : '',
     signals.lastWasQuestion !== undefined ? `[信号]\n上一轮她提问：${signals.lastWasQuestion ? '是' : '否'}\n距上一条：${signals.gapText ?? '刚聊过'}` : '',
+    sceneText ? `[现在]\n${sceneText}` : '',
     candidates.length ? `可选素材（用编号）：\n${candidates.map((item, index) => `${index}. ${item.text}`).join('\n')}` : '',
     inbound ? `这条消息来自「${inbound.fromLabel}」` : '',
     peers.length ? `可联系的角色：${peers.map((peer) => peer.label).join('、')}` : '',
     `用户：${userText}`,
     '',
     '输出格式（必须包含 demand 和 willingness，不要输出 length）：',
-    '{"mode":"answer","demand":"some","willingness":"normal","search":false,"closing":false,"conflict":false,"conflictWith":"","ask":"one","contact":null,"replyTo":"","topic":"","anchor":-1,"reason":"≤10字"}',
+    '{"mode":"answer","demand":"some","willingness":"normal","search":false,"closing":false,"conflict":false,"conflictWith":"","ask":"one","scene":"unknown","contact":null,"replyTo":"","topic":"","anchor":-1,"reason":"≤10字"}',
   ]
   return lines.filter(Boolean).join('\n')
 }
@@ -94,6 +98,7 @@ export function parseJudge(raw) {
       : null,
     replyTo: String(data.replyTo ?? '').trim().slice(0, 120),
     ask: ASK_LEVELS.includes(data.ask) ? data.ask : 'one',
+    scene: SCENES.includes(data.scene) ? data.scene : 'unknown',
     topic,
     anchor,
     reason: String(data.reason ?? '').trim().slice(0, 30),
@@ -145,7 +150,7 @@ export function renderDecision(decision, plan) {
   if (!decision) return ''
   const lines = ['[本轮判断]']
   lines.push(`- 模式：${decision.mode}`)
-  lines.push(`- 长度：最多 ${decision.lines} 条，总字数不超过 ${LENGTH_CAPS[decision.length] ?? 90}`)
+  lines.push(`- 长度：分成最多 ${decision.lines} 条消息（这是消息条数，不是段落数或行数），总字数不超过 ${LENGTH_CAPS[decision.length] ?? 90}`)
   if (decision.search) lines.push('- 先调用 web_search 查实时信息，再回答；不要用记忆里的旧数据当现价。')
   if (decision.closing) {
     lines.push('- 这是收尾：可以只回一个词、一个动作，或「嗯。」；不要追问、不要换话题。')
@@ -156,6 +161,8 @@ export function renderDecision(decision, plan) {
   if (decision.contact) {
     lines.push(`- 用 agents_send 给「${decision.contact.to}」发：${decision.contact.message || '（一句话）'}；发完再回用户，发送成功才能说“发了”。`)
   }
+  if (decision.scene === 'together') lines.push('- 场景：你们现在在一起。不要用“到、迟到、见面、过来”这类异地措辞。')
+  if (decision.scene === 'remote') lines.push('- 场景：你们不在一起。可以用“见面、到、路上”这类说法。')
   if (decision.ask === 'none') lines.push('- 本轮不要提问；用陈述或反应代替。')
   if (decision.ask === 'one') lines.push('- 本轮最多问一个问题。')
   if (decision.conflict) {

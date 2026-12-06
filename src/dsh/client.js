@@ -688,6 +688,22 @@ window.__ModuleLoader__.load({
                   } catch (error) { onError(error.message) }
                 },
               }, '导出'),
+              h('button', {
+                className: 'cmp-btn', disabled: busy,
+                title: '导出诊断包：最近 50 轮对话 + 判断器 + 场景 + 各层日志，提 issue 时附上',
+                onClick: async () => {
+                  try {
+                    const bundle = await callApi('diagnostics.export')
+                    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' })
+                    const url = URL.createObjectURL(blob)
+                    const anchor = document.createElement('a')
+                    anchor.href = url
+                    anchor.download = `dsh-shbot-diag-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`
+                    anchor.click()
+                    URL.revokeObjectURL(url)
+                  } catch (error) { onError(error.message) }
+                },
+              }, '诊断包'),
               h('button', { className: 'cmp-btn', disabled: busy, onClick: () => fileRef.current?.click() }, '导入'),
               h('input', {
                 ref: fileRef, type: 'file', accept: '.jsonl,.json,text/plain', style: { display: 'none' },
@@ -1520,7 +1536,7 @@ window.__ModuleLoader__.load({
           anchor.download = `companion-${session.id.slice(0, 12)}.json`
           anchor.click()
           URL.revokeObjectURL(url)
-          setStatus(`已导出「${session.title}」`)
+          setStatus(`已导出「${session.label ?? session.title}」`)
         } catch (error) {
           onError(error.message)
         }
@@ -1577,8 +1593,8 @@ window.__ModuleLoader__.load({
                   h('button', {
                     className: 'cmp-btn', style: { padding: '2px 6px', fontSize: 12 }, disabled: busy,
                     onClick: () => {
-                      if (!window.confirm(`清空「${session.title}」的记忆/情绪/人设/设置？`)) return
-                      void run(() => callApi('sessions.reset', { sessionId: session.id }), `已清空「${session.title}」`)
+                      if (!window.confirm(`清空「${session.label ?? session.title}」的记忆/情绪/人设/设置？`)) return
+                      void run(() => callApi('sessions.reset', { sessionId: session.id }), `已清空「${session.label ?? session.title}」`)
                     },
                   }, '清空'),
                   h('button', {
