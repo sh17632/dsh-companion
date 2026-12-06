@@ -155,7 +155,11 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
   }
   if (relationshipFacts.length > 0) {
     lines.push(injection.relationshipTitle ?? '[关系]')
-    for (const record of relationshipFacts) lines.push(`- ${record.text}`)
+    for (const record of relationshipFacts) {
+      const parties = (Array.isArray(record.entities) ? record.entities : []).map(String).filter(Boolean)
+      // 写成「谁 → 什么关系」：平铺句子会让模型把「朋友」当成她和用户的关系
+      lines.push(parties.length > 0 && record.value ? `- ${parties.join('、')} → ${record.value}` : `- ${record.text}`)
+    }
     lines.push('')
   }
   if (canon.length > 0) {

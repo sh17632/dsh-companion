@@ -89,3 +89,26 @@ test('注入：predicate=relation 不靠关键词也能进关系区', () => {
   const factBlock = text.slice(text.indexOf('[她记得]'))
   assert.doesNotMatch(factBlock, /死党/)
 })
+
+test('关系：按对方渲染成「谁 → 什么关系」', () => {
+  const config = resolveConfig({ character: { id: 'x' } })
+  const state = createInitialState(config, NOW)
+  const relations = [
+    { id: 'r1', kind: 'fact', text: '何昊燃是千问的男朋友', predicate: 'relation', value: '男朋友', entities: ['何昊燃'], createdAt: new Date(NOW).toISOString() },
+    { id: 'r2', kind: 'fact', text: '好朋友是鲸鱼娘', predicate: 'relation', value: '朋友', entities: ['鲸鱼娘'], createdAt: new Date(NOW).toISOString() },
+  ]
+  const text = compose({ state, memories: [], relations, config, nowMs: NOW }).text
+  assert.match(text, /何昊燃 → 男朋友/)
+  assert.match(text, /鲸鱼娘 → 朋友/)
+})
+
+test('关系：拿不到对方的名字时退回原文', () => {
+  const config = resolveConfig({ character: { id: 'x' } })
+  const state = createInitialState(config, NOW)
+  const relations = [
+    { id: 'r1', kind: 'fact', text: '她跟邻居相处得不错', predicate: 'relation', value: '邻居', entities: [], createdAt: new Date(NOW).toISOString() },
+  ]
+  const text = compose({ state, memories: [], relations, config, nowMs: NOW }).text
+  assert.match(text, /她跟邻居相处得不错/)
+  assert.doesNotMatch(text, /→/)
+})

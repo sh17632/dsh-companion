@@ -464,7 +464,7 @@ class Runtime {
         predicate: 'relation',
         value: item.value,
         text: item.text,
-        entities: item.entities ?? ['你'],
+        entities: item.entities ?? [],
         importance: 0.8,
         source: { origin: 'confirmed' },
       }])
@@ -1412,29 +1412,55 @@ class Runtime {
 
       const relationCandidates = candidates.filter((candidate) => candidate.predicate === 'relation')
       if (relationCandidates.length > 0) {
-        const active = this.store.all().find((record) => record.predicate === 'relation' && !record.validTo)
+        const herName = String(this.profile?.name ?? '').trim()
+        // entities 统一为「对方是谁」：去掉她自己，也不接受代称
+        const partiesOf = (record) => (Array.isArray(record?.entities) ? record.entities : [])
+          .map((name) => String(name ?? '').trim())
+          .filter((name) => name && name !== herName && name !== '她' && name !== '我' && name !== '自己')
+        const activeRelations = this.store.all()
+          .filter((record) => record.predicate === 'relation' && !record.validTo)
         const keep = []
         for (const candidate of relationCandidates) {
-          if (!active) { keep.push(candidate); continue }
-          if (String(active.value ?? '') === String(candidate.value ?? '')) continue
+          const parties = partiesOf(candidate)
+          candidate.entities = parties
+          // 看不出是跟谁的关系：进待确认，不再猜成「你」
+          if (parties.length === 0) {
+            this.pending = [...this.pending, {
+              id: makeId('pend'),
+              type: 'relation',
+              text: candidate.text,
+              value: candidate.value ?? '',
+              entities: [],
+              keys: [String(candidate.value ?? '关系')],
+              who: 'her',
+              reason: '看不出这条关系是跟谁的',
+              at: new Date().toISOString(),
+            }].slice(-50)
+            await writeJson(this.pendingPath, this.pending)
+            continue
+          }
+          // 只跟「同一个人」的那条比较：一个人可以同时有恋人和朋友
+          const existing = activeRelations.find((record) =>
+            partiesOf(record).some((name) => parties.includes(name)))
+          if (!existing) { keep.push(candidate); continue }
+          if (String(existing.value ?? '') === String(candidate.value ?? '')) continue
           if (candidate.explicit === true) {
-            candidate.entities = active.entities?.length ? active.entities : ['你']
+            await this.store.update(existing.id, { validTo: new Date().toISOString() })
             keep.push(candidate)
             continue
           }
-          const item = {
+          this.pending = [...this.pending, {
             id: makeId('pend'),
             type: 'relation',
             text: candidate.text,
             value: candidate.value ?? '',
-            entities: active.entities?.length ? active.entities : ['你'],
+            entities: parties,
             keys: [String(candidate.value ?? '关系')],
             who: 'her',
-            replaces: active.id,
-            reason: `关系从「${active.value ?? active.text}」变成「${candidate.value ?? candidate.text}」`,
+            replaces: existing.id,
+            reason: `与「${parties.join('、')}」的关系从「${existing.value ?? existing.text}」变成「${candidate.value ?? candidate.text}」`,
             at: new Date().toISOString(),
-          }
-          this.pending = [...this.pending, item].slice(-50)
+          }].slice(-50)
           await writeJson(this.pendingPath, this.pending)
         }
         candidates = [...candidates.filter((candidate) => candidate.predicate !== 'relation'), ...keep]
