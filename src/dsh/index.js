@@ -19,6 +19,7 @@ import { emotionHint, planFor, postureOf, renderPlan } from '../core/posture.js'
 import { pickAnchors, renderAnchors } from '../core/associate.js'
 import { LENGTH_CAPS, buildJudgePrompt, normalizeDecision, parseJudge, renderDecision, withAskGuard } from '../core/judge.js'
 import { cleanSituation, detectScene, mergeScene, renderScene, sceneHint } from '../core/scene.js'
+import { buildAnalyzerPrompt, describeChange, parseAnalysis, validateChanges } from '../core/analyzer.js'
 import { appendTurns, repeatedPhrases, trimTurns } from '../core/history.js'
 import { jaccard } from '../core/tokenize.js'
 import { checkRate, inboundBody, inboundText, needsReply, parseInbound, peersFromSessions, recordSend, resolvePeer } from '../core/bus.js'
@@ -36,7 +37,7 @@ import {
   step as emotionStep,
 } from '../core/emotion.js'
 import { parseTimeWindow } from '../core/time.js'
-import { createFileStore, readJson, writeJson } from '../adapters/file-store.js'
+import { createFileStore, appendJsonl, readJson, writeJson } from '../adapters/file-store.js'
 import { createEmbeddingClient, createNullEmbedder } from '../adapters/embedding.js'
 import { createLlmAppraiser } from '../adapters/llm-appraiser.js'
 import {
@@ -1059,6 +1060,91 @@ class Runtime {
     return { ok: true, delivered: true, to: target.label }
   }
 
+  /**
+   * 影子分析：读这一轮对话，产出情绪增量 / 场景变化 / 路由信号。
+   * 只返回判断结果，不写任何状态；失败一律返回 { ok:false }。
+   */
+  async analyzeTurn({ userText, assistantText, scene }) {
+    const cfg = this.config.analyzer
+    if (!cfg?.enabled || !this.complete) return null
+    const emotion = {
+      affection: this.state?.affection,
+      trust: this.state?.trust,
+      valence: this.state?.valence,
+      arousal: this.state?.arousal,
+      dominance: this.state?.dominance,
+    }
+    const prompt = buildAnalyzerPrompt({
+      template: cfg.prompt,
+      userText,
+      assistantText,
+      emotion,
+      scene: {
+        place: scene?.place ?? scene?.situation ?? '',
+        present: scene?.present ?? [],
+        activity: scene?.activity ?? '',
+        next: scene?.next ?? null,
+      },
+    })
+    const started = Date.now()
+    try {
+      const raw = await this.complete({
+        system: cfg.system,
+        user: prompt,
+        maxTokens: cfg.maxTokens,
+        timeoutMs: cfg.timeoutMs,
+      })
+      const parsed = parseAnalysis(raw, { maxChanges: cfg.maxChanges, maxChars: cfg.maxChars })
+      return {
+        at: new Date().toISOString(),
+        ok: Boolean(parsed),
+        parsed,
+        raw: String(raw ?? '').slice(0, 600),
+        promptChars: prompt.length,
+        ms: Date.now() - started,
+      }
+    } catch (error) {
+      return {
+        at: new Date().toISOString(),
+        ok: false,
+        parsed: null,
+        error: String(error?.message ?? error).slice(0, 300),
+        promptChars: prompt.length,
+        ms: Date.now() - started,
+      }
+    }
+  }
+
+  /**
+   * 把一次影子判断和实际 canon 结果写成一行 JSONL，供 30 轮后统计。
+   * 影子模式绝不应用 emotion / scene。
+   */
+  async recordAnalyzer({ analysis, scene, canonClaims }) {
+    const cfg = this.config.analyzer
+    if (!cfg?.enabled || !analysis) return
+    const parsed = analysis.parsed
+    const check = parsed ? validateChanges(scene ?? {}, parsed.changes) : { applied: [], dropped: [] }
+    const line = {
+      at: analysis.at,
+      shadow: cfg.shadow === true,
+      ok: analysis.ok,
+      error: analysis.error ?? null,
+      together: parsed?.together ?? null,
+      // null = 模型没给；true/false = 它的路由判断
+      canon: parsed?.canon ?? null,
+      canonClaims,
+      emotionDelta: parsed?.emotion?.delta ?? null,
+      changes: (parsed?.changes ?? []).map(describeChange),
+      valid: check.applied.map(describeChange),
+      dropped: check.dropped.map((item) => ({ reason: item.reason, change: item.change })),
+      parseDropped: (parsed?.dropped ?? []).map((item) => ({ reason: item.reason, change: item.change })),
+      ms: analysis.ms,
+      promptChars: analysis.promptChars,
+    }
+    if (!analysis.ok) line.raw = analysis.raw ?? null
+    await appendJsonl(path.join(this.root, this.config.character.id, 'analyzer-log.jsonl'), line)
+  }
+
   async extractCanon(userText, assistantText) {
     if (!this.complete) return { raw: 'no-llm', claims: [] }
     if (this.config.memory?.canon?.enabled === false) return { raw: 'disabled', claims: [] }
@@ -1070,8 +1156,9 @@ class Runtime {
         timeoutMs: 15000,
       })
       return { raw: String(raw ?? '').slice(0, 2000), claims: parseClaims(raw).slice(0, this.config.memory?.canon?.maxPerTurn ?? 2) }
-    } catch {
-      return []
+    } catch (error) {
+      this.logger?.warn?.(`[companion] canon extraction failed: ${error?.message ?? error}`)
+      return { raw: 'error: ' + String(error?.message ?? error).slice(0, 200), claims: [] }
     }
   }
 
@@ -1181,7 +1268,11 @@ class Runtime {
       await this.load()
       dbg('loaded')
       const now = Date.now()
-      const previousScene = (await readJson(path.join(this.root, this.config.character.id, 'scene.json')).catch(() => null)) ?? null
+      const sceneFile = path.join(this.root, this.config.character.id, 'scene.json')
+      const previousScene = (await readJson(sceneFile).catch(() => null)) ?? null
+      // 影子分析：只记录判断，不写状态、不改行为
+      const analysis = await this.analyzeTurn({ userText: turn.userText, assistantText, scene: previousScene })
+      dbg('analyzed')
       const sceneContext = previousScene?.situation
         ? assistantText + '\n\n[当前场景]\n在场：' + (previousScene.present ?? []).join('、') + '\n情景：' + previousScene.situation
         : assistantText
@@ -1211,7 +1302,6 @@ class Runtime {
         episodes: (extracted.episodes ?? []).length,
       }).catch(() => {})
 
-      const sceneFile = path.join(this.root, this.config.character.id, 'scene.json')
       if (extracted.scene) {
         const previousScene = (await readJson(sceneFile).catch(() => null)) ?? {}
         await writeJson(sceneFile, mergeScene(previousScene, extracted.scene, now)).catch(() => {})
@@ -1273,6 +1363,7 @@ class Runtime {
         }
       })
 
+      let canonClaims = 0
       if (this.config.memory?.canon?.enabled !== false) {
         const result = await this.extractCanon(turn.userText, assistantText)
         const decisions = result.claims.length > 0 ? await this.writeCanon(result.claims) : []
@@ -1282,7 +1373,10 @@ class Runtime {
           claims: result.claims,
           decisions,
         }).catch(() => {})
+        canonClaims = result.claims.length
       }
+      // 影子对比：把「路由判断」和「实际抽到的 claim 数」写在一起
+      await this.recordAnalyzer({ analysis, scene: previousScene, canonClaims }).catch(() => {})
 
       if (this.config.memory?.consolidateEnabled) {
         const stampFile = path.join(this.root, this.config.character.id, 'consolidated.json')

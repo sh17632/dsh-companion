@@ -127,6 +127,40 @@ export const DEFAULTS = {
     },
   },
 
+  // 回合分析器：一次调用同时产出情绪增量、场景变化、路由信号。
+  // shadow=true 时只记录判断结果，不写状态、不改行为。
+  analyzer: {
+    enabled: true,
+    shadow: true,
+    maxChanges: 6,
+    maxChars: 30,
+    timeoutMs: 10000,
+    maxTokens: 400,
+    system: '你是回合分析器。只输出 JSON，不要解释。',
+    prompt:
+      '读这一轮对话，只输出 JSON。\n' +
+      '1) emotion：这轮让她情绪怎么变（增量，不是绝对值）。affection -3~3，其余 -0.3~0.3；没有明显变化就都给 0。\n' +
+      '2) scene.changes：只报这一轮的变化，不要复述现在的场景；没有变化就给空数组。\n' +
+      '   {"type":"join","who":["名字"]} 有人进入\n' +
+      '   {"type":"leave","who":["名字"]} 有人离开\n' +
+      '   {"type":"move","who":["名字"],"to":"地方"} 换了地方\n' +
+      '   {"type":"activity","who":["名字"],"text":"在做什么"} 换了活动\n' +
+      '   {"type":"intent","text":"准备去…"} 只是打算、还没动；取消意图写空字符串\n' +
+      '   用名字（当前在场的人），不要写“用户/她/我”。只是打算去、还没动身，就写 intent，不要写 move。\n' +
+      '3) together：两人现在是否在同一个空间。true / false / null（拿不准给 null）。\n' +
+      '4) run.canon：这一轮她有没有说到关于她自己世界的稳定信息（家庭、朋友、工作、经历、物件、喜好）。\n' +
+      '   - 含糊但稳定的也算（“家里做生意”“不想多说”）→ true\n' +
+      '   - 临时状态、关于用户的事、事件流水、玩笑假设 → false\n' +
+      '   - 拿不准 → true\n' +
+      '   - 用户这轮在问她本人的事，就算她只答了很短一句，也要 true\n' +
+      '输出格式：\n' +
+      '{"emotion":{"delta":{"affection":0,"trust":0,"valence":0,"arousal":0,"dominance":0},"reason":"一句话"},"scene":{"changes":[]},"together":null,"run":{"canon":true}}\n' +
+      '[当前情绪] {emotion}\n' +
+      '[当前场景] {scene}\n' +
+      '用户：{user}\n' +
+      '她：{assistant}',
+  },
+
   scene: {
     followupWindowMs: 30000,
   },
