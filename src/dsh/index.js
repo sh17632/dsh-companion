@@ -1333,6 +1333,15 @@ class Runtime {
     this.lastAssistantAt = Date.now()
     this.history = appendTurns(this.history ?? [], turn.userText, assistantText, this.config.replyPlan?.historyTurns ?? 3, turn.at ?? Date.now())
     void writeJson(this.turnsPath, this.history).catch(() => {})
+    // 完整聊天记录（最近 50 轮）：recent-turns 只留 3 轮给判断器用，这个给诊断/issue 用
+    const chatLimit = this.config.diagnostics?.chatLogTurns ?? 50
+    this.chatLog = [...(this.chatLog ?? []), {
+      at: new Date(turn.at ?? Date.now()).toISOString(),
+      sessionId: turn.sessionId ?? null,
+      user: String(turn.userText ?? ''),
+      her: String(assistantText ?? ''),
+    }].slice(-chatLimit)
+    void writeJson(path.join(this.root, this.config.character.id, 'chat-log.json'), this.chatLog).catch(() => {})
 
     this.enqueue(async () => {
       const dbg = (stage) => void writeJson(path.join(this.root, this.config.character.id, 'last-post.json'), { at: new Date().toISOString(), stage }).catch(() => {})
