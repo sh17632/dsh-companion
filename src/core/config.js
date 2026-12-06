@@ -134,8 +134,9 @@ export const DEFAULTS = {
     shadow: true,
     maxChanges: 6,
     maxChars: 30,
-    timeoutMs: 10000,
-    maxTokens: 400,
+    // 推理类模型的 reasoning 也算在 maxTokens 里：预算太小会导致正文为空或截断
+    timeoutMs: 15000,
+    maxTokens: 2000,
     system: '你是回合分析器。只输出 JSON，不要解释。',
     prompt:
       '读这一轮对话，只输出 JSON。\n' +

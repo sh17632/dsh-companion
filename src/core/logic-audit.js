@@ -68,6 +68,13 @@ function negatedSharedGram(a, b) {
   return hits
 }
 
+/** 共享 2-gram 的个数，用于剔除只沾一个字面的误报。 */
+function sharedCount(a, b) {
+  let count = 0
+  for (const gram of bigrams(a)) if (b.includes(gram)) count += 1
+  return count
+}
+
 function ageDays(iso, now) {
   const at = Date.parse(iso ?? '')
   if (!Number.isFinite(at)) return null
@@ -136,7 +143,7 @@ export function auditSession({
   const lastTurnAt = Array.isArray(recentTurns) && recentTurns.length > 0
     ? Math.max(...recentTurns.map((turn) => Number(turn?.at) || 0))
     : 0
-  if (scene?.updatedAt && lastTurnAt && Number(scene.updatedAt) < lastTurnAt) {
+  if (scene?.updatedAt && lastTurnAt && lastTurnAt - Number(scene.updatedAt) >= 60_000) {
     const minutes = Math.round((lastTurnAt - Number(scene.updatedAt)) / 60000)
     findings.push({
       level: 'warn',
@@ -188,7 +195,7 @@ export function auditSession({
       if (seen.has(key)) continue
 
       const hits = negatedSharedGram(a, b)
-      if (hits.length > 0) {
+      if (hits.length > 0 && sharedCount(a, b) >= 2) {
         seen.add(key)
         pairs.push({
           level: 'warn',

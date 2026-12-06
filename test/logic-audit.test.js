@@ -80,6 +80,15 @@ test('体检：场景与对话同期时不报', () => {
   assert.ok(!codes(result).includes('scene-stale'))
 })
 
+test('体检：场景只差几十毫秒时不报（避免 0 分钟噪音）', () => {
+  const result = auditSession({
+    memories: [],
+    scene: { situation: '在展馆', updatedAt: NOW - 20_000 },
+    recentTurns: [{ at: NOW }],
+  })
+  assert.ok(!codes(result).includes('scene-stale'))
+})
+
 test('体检：关系缺 entities 会报', () => {
   const result = auditSession({
     memories: [{ kind: 'fact', predicate: 'relation', validTo: null, text: '好朋友是鲸鱼娘', entities: [] }],
@@ -110,13 +119,20 @@ test('体检：有 dueAt 的约定不报', () => {
   assert.ok(!codes(result).includes('commitment-aging'))
 })
 
-test('体检：设定与事实疑似相反会被提示', () => {
+test('体检：共享词够多且一侧带否定，会提示疑似相反', () => {
   const result = auditSession({
-    memories: [canon('她喝饮料喜欢全糖'), fact({ text: '我一般不喜欢喝甜的' })],
+    memories: [canon('她喜欢吃辣的火锅'), fact({ text: '她不喜欢吃辣的火锅' })],
   })
   const finding = result.findings.find((item) => item.code === 'text-contradiction-suspect')
   assert.ok(finding)
   assert.ok(finding.detail.includes('喜欢'))
+})
+
+test('体检：只共享一个词时不报，避免误报', () => {
+  const result = auditSession({
+    memories: [canon('她叫千问，不喜欢被叫作Qwen'), fact({ text: '最喜欢郭芙蓉，想当侠女' })],
+  })
+  assert.ok(!codes(result).includes('text-contradiction-suspect'))
 })
 
 test('体检：同话题一正一反（全糖 vs 不喜欢甜的）会被提示', () => {

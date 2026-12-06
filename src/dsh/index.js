@@ -1094,12 +1094,15 @@ class Runtime {
         maxTokens: cfg.maxTokens,
         timeoutMs: cfg.timeoutMs,
       })
-      const parsed = parseAnalysis(raw, { maxChanges: cfg.maxChanges, maxChars: cfg.maxChars })
+      const text = String(raw ?? '').trim()
+      const parsed = parseAnalysis(text, { maxChanges: cfg.maxChanges, maxChars: cfg.maxChars })
       return {
         at: new Date().toISOString(),
         ok: Boolean(parsed),
         parsed,
-        raw: String(raw ?? '').slice(0, 600),
+        // 空输出通常是 reasoning 吃光了 maxTokens 预算
+        error: !text ? 'empty-output' : (parsed ? null : 'unparsed'),
+        raw: text.slice(0, 600),
         promptChars: prompt.length,
         ms: Date.now() - started,
       }
