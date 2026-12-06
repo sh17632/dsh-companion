@@ -688,6 +688,22 @@ window.__ModuleLoader__.load({
                   } catch (error) { onError(error.message) }
                 },
               }, '导出'),
+              h('button', {
+                className: 'cmp-btn', disabled: busy,
+                title: '导出诊断包：最近 50 轮对话 + 判断器 + 场景 + 各层日志，提 issue 时附上',
+                onClick: async () => {
+                  try {
+                    const bundle = await callApi('diagnostics.export')
+                    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' })
+                    const url = URL.createObjectURL(blob)
+                    const anchor = document.createElement('a')
+                    anchor.href = url
+                    anchor.download = `dsh-shbot-diag-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`
+                    anchor.click()
+                    URL.revokeObjectURL(url)
+                  } catch (error) { onError(error.message) }
+                },
+              }, '诊断包'),
               h('button', { className: 'cmp-btn', disabled: busy, onClick: () => fileRef.current?.click() }, '导入'),
               h('input', {
                 ref: fileRef, type: 'file', accept: '.jsonl,.json,text/plain', style: { display: 'none' },

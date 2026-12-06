@@ -11,6 +11,7 @@ import fs from 'node:fs/promises'
 import { readFileSync, writeFileSync } from 'node:fs'
 import zlib from 'node:zlib'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 
 import { resolveConfig } from '../core/config.js'
@@ -20,6 +21,10 @@ import { pickAnchors, renderAnchors } from '../core/associate.js'
 import { LENGTH_CAPS, buildJudgePrompt, normalizeDecision, parseJudge, renderDecision, withAskGuard } from '../core/judge.js'
 import { applySceneChanges, detectScene, migrateScene, renderScene, sceneHint } from '../core/scene.js'
 import { buildAnalyzerPrompt, describeChange, parseAnalysis, validateChanges } from '../core/analyzer.js'
+import { collectDiagnostics } from './diagnostics.js'
+
+// 插件仓库根目录（src/dsh/index.js -> ../..），用于读版本号
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 import { appendTurns, repeatedPhrases, trimTurns } from '../core/history.js'
 import { jaccard } from '../core/tokenize.js'
 import { checkRate, inboundBody, inboundText, needsReply, parseInbound, peersFromSessions, recordSend, resolvePeer } from '../core/bus.js'
@@ -1827,6 +1832,15 @@ function createRpcHandler(runtime) {
           return rpcOk(await runtime.embeddingBackfill(payload ?? {}))
         case 'memory.export':
           return rpcOk(await runtime.memoryExport())
+        case 'diagnostics.export':
+          // 设置页「导出诊断包」：聊天记录 + 判断器 + 场景 + 日志打成一个 JSON
+          return rpcOk(collectDiagnostics({
+            sessionDir: path.join(runtime.root, runtime.config.character.id),
+            root: runtime.root,
+            pluginRoot: PLUGIN_ROOT,
+            chatLimit: Number(payload?.chatLimit) || 50,
+            logLimit: Number(payload?.logLimit) || 50,
+          }))
         case 'memory.import':
           return rpcOk(await runtime.memoryImport(payload ?? {}))
         case 'memory.consolidate':
