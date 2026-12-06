@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { buildJudgePrompt, lengthFor, normalizeDecision, parseJudge, renderDecision } from '../src/core/judge.js'
+import { buildJudgePrompt, lengthFor, normalizeDecision, parseJudge, renderDecision, withAskGuard } from '../src/core/judge.js'
 
 const posture = { energy: 'high', warmth: 'warm', talk: 'expansive' }
 
@@ -134,3 +134,23 @@ test('判断：ask 解析与渲染', () => {
   const one = parseJudge('{"mode":"answer","demand":"some","willingness":"normal","ask":"one","topic":""}')
   assert.match(renderDecision(one, {}), /最多问一个问题/)
 })
+
+test('判断：ask 缺省为 one', () => {
+  const decision = parseJudge('{"mode":"answer","demand":"some","willingness":"normal","topic":""}')
+  assert.equal(decision.ask, 'one')
+})
+
+test('兜底：判断器失败时互通消息仍禁止提问', () => {
+  const text = withAskGuard('本轮表达：短', true)
+  assert.match(text, /不要提问/)
+  assert.equal(withAskGuard('本轮表达：短', false), '本轮表达：短')
+  assert.equal(withAskGuard('不要提问', true), '不要提问')
+})
+
+test('判断：scene 解析与渲染', () => {
+  const decision = parseJudge('{"mode":"answer","demand":"some","willingness":"normal","scene":"together","topic":""}')
+  assert.equal(decision.scene, 'together')
+  assert.match(renderDecision(decision, {}), /异地措辞/)
+  assert.equal(parseJudge('{"mode":"answer","demand":"some","willingness":"normal","topic":""}').scene, 'unknown')
+})
+

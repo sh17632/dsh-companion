@@ -10,7 +10,7 @@
         character:
           id: default
         extraction:
-          strategy: heuristic
+          strategy: hybrid
         appraisal:
           enabled: true
           provider: deepseek-account

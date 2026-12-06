@@ -62,3 +62,30 @@ test('注入不超过配置预算', () => {
   assert.ok(tokens <= config.injection.maxTokens)
   assert.ok(estimateTokens(text) <= config.injection.maxTokens)
 })
+
+test('注入：关系事实单独分区', () => {
+  const config = resolveConfig({ character: { id: 'x' } })
+  const state = createInitialState(config, NOW)
+  const memories = [
+    { id: 'r1', kind: 'fact', text: '他是千问的男朋友', createdAt: new Date(NOW).toISOString(), importance: 0.8 },
+    { id: 'r2', kind: 'fact', text: '她喜欢喝奶茶', createdAt: new Date(NOW).toISOString(), importance: 0.6 },
+  ]
+  const text = compose({ state, memories, config, nowMs: NOW }).text
+  assert.match(text, /\[关系\]/)
+  assert.match(text, /千问的男朋友/)
+  const factBlock = text.slice(text.indexOf('[她记得]'))
+  assert.doesNotMatch(factBlock, /千问的男朋友/)
+})
+
+test('注入：predicate=relation 不靠关键词也能进关系区', () => {
+  const config = resolveConfig({ character: { id: 'x' } })
+  const state = createInitialState(config, NOW)
+  const memories = [
+    { id: 'r3', kind: 'fact', text: '他俩是死党', predicate: 'relation', value: '死党', createdAt: new Date(NOW).toISOString(), importance: 0.8 },
+  ]
+  const text = compose({ state, memories, config, nowMs: NOW }).text
+  assert.match(text, /\[关系\]/)
+  assert.match(text, /死党/)
+  const factBlock = text.slice(text.indexOf('[她记得]'))
+  assert.doesNotMatch(factBlock, /死党/)
+})

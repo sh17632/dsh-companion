@@ -8,7 +8,7 @@
  */
 import os from 'node:os'
 import fs from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import zlib from 'node:zlib'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -17,10 +17,11 @@ import { resolveConfig } from '../core/config.js'
 import { canonPrompt, conflictsWith, findSameTopic, isAboutUser, isDuplicateText, parseClaims } from '../core/canon.js'
 import { emotionHint, planFor, postureOf, renderPlan } from '../core/posture.js'
 import { pickAnchors, renderAnchors } from '../core/associate.js'
-import { LENGTH_CAPS, buildJudgePrompt, normalizeDecision, parseJudge, renderDecision } from '../core/judge.js'
-import { appendTurns, trimTurns } from '../core/history.js'
+import { LENGTH_CAPS, buildJudgePrompt, normalizeDecision, parseJudge, renderDecision, withAskGuard } from '../core/judge.js'
+import { cleanSituation, detectScene, mergeScene, renderScene, sceneHint } from '../core/scene.js'
+import { appendTurns, repeatedPhrases, trimTurns } from '../core/history.js'
 import { jaccard } from '../core/tokenize.js'
-import { checkRate, inboundText, parseInbound, peersFromSessions, recordSend, resolvePeer } from '../core/bus.js'
+import { checkRate, inboundBody, inboundText, needsReply, parseInbound, peersFromSessions, recordSend, resolvePeer } from '../core/bus.js'
 import { createHeuristicExtractor } from '../core/extract.js'
 import { createLlmExtractor } from '../adapters/llm-extractor.js'
 import { createWriter, makeId, normalizeText } from '../core/memory-writer.js'
@@ -80,6 +81,7 @@ function currentValuesFrom(records) {
   const map = new Map()
   for (const record of records) {
     if (record.kind !== 'fact' || record.validTo || !record.predicate) continue
+    if (record.predicate === 'relation') continue
     const key = String(record.predicate) + '|' + (record.entities ?? []).join(',')
     const previous = map.get(key)
     if (!previous || Date.parse(record.validFrom) > Date.parse(previous.validFrom)) map.set(key, record)
@@ -186,12 +188,11 @@ class Runtime {
     const savedTurns = await readJson(this.turnsPath).catch(() => null)
     if (Array.isArray(savedTurns)) this.history = trimTurns(savedTurns, this.config.replyPlan?.historyTurns ?? 3)
     if (overrides?.extraction?.strategy) this.config.extraction.strategy = overrides.extraction.strategy
-
     this.complete = this.createComplete()
+    this.extractor = this.createExtractor()
     this.embedder = this.config.embedding.mode === 'external'
       ? createEmbeddingClient(this.config, { logger: this.logger })
       : createNullEmbedder()
-    this.extractor = this.createExtractor()
     this.writer = createWriter({
       config: this.config,
       store: this.store,
@@ -444,6 +445,21 @@ class Runtime {
       await writeJson(this.pendingPath, this.pending)
       return this.personaGet()
     }
+    if (item.type === 'relation') {
+      if (item.replaces) await this.store.update(item.replaces, { validTo: new Date().toISOString() })
+      await this.writer.write([{
+        kind: 'fact',
+        predicate: 'relation',
+        value: item.value,
+        text: item.text,
+        entities: item.entities ?? ['你'],
+        importance: 0.8,
+        source: { origin: 'confirmed' },
+      }])
+      this.pending = this.pending.filter((pending) => pending.id !== item.id)
+      await writeJson(this.pendingPath, this.pending)
+      return this.personaGet()
+    }
     this.profile = applyFactChange(this.profile, {
       text: item.text,
       keys: item.keys,
@@ -501,10 +517,12 @@ class Runtime {
   /** 用宿主 llm 做一次一次性补全；不可用时返回 null。 */
   createExtractor() {
     const strategy = this.config.extraction.strategy
-    if (strategy === 'heuristic') return createHeuristicExtractor(this.config)
+    const diag = (branch) => { try { writeFileSync(path.join(this.root, this.config.character.id, 'extractor-diag.json'), JSON.stringify({ at: new Date().toISOString(), strategy, hasPrompt: Boolean(this.config.extraction.llm?.prompt), hasComplete: Boolean(this.complete), branch })) } catch {} }
+    if (strategy === 'heuristic') { diag('heuristic-strategy'); return createHeuristicExtractor(this.config) }
     const prompt = this.config.extraction.llm?.prompt
     if (!prompt || !this.complete) {
       this.logger?.warn?.('[companion] llm extraction unavailable, falling back to heuristic')
+      diag('fallback-no-prompt-or-complete')
       return createHeuristicExtractor(this.config)
     }
     const heuristic = createHeuristicExtractor(this.config)
@@ -517,22 +535,26 @@ class Runtime {
       config: this.config,
       logger: this.logger,
     })
+    diag('llm-or-hybrid')
     if (strategy === 'llm') {
       return { extract: (input) => llm.extract(input).catch(() => heuristic.extract(input)) }
     }
+    const extraction = this.config.extraction
     return {
       async extract(input) {
         const fallback = heuristic.extract(input)
         try {
           const result = await llm.extract(input)
           return {
-            facts: (result.facts ?? []).slice(0, this.config.extraction.maxFacts),
-            commitments: (result.commitments ?? []).slice(0, this.config.extraction.maxCommitments),
+            facts: (result.facts ?? []).slice(0, extraction.maxFacts),
+            commitments: (result.commitments ?? []).slice(0, extraction.maxCommitments),
             episodes: result.episodes ?? [],
             appraisal: result.appraisal ?? fallback.appraisal,
+            scene: result.scene ?? null,
           }
-        } catch {
-          return fallback
+        } catch (error) {
+          this.logger?.warn?.('[companion] hybrid extraction failed: ' + (error?.message ?? error))
+          return { ...fallback, extractError: String(error?.message ?? error) }
         }
       },
     }
@@ -809,6 +831,10 @@ class Runtime {
 
     const plan = planFor(posture, { recent: this.recentPlans ?? [] })
     let decision = null
+    const sceneFile = path.join(this.root, this.config.character.id, 'scene.json')
+    let scene = (await readJson(sceneFile).catch(() => null)) ?? {}
+    scene.situation = cleanSituation(scene.situation)
+    const guessedScene = detectScene((this.history ?? []).slice(-3).map((turn) => `${turn.user ?? turn.userText ?? ''} ${turn.assistant ?? turn.assistantText ?? ''}`).join('\n'))
     let judgePrompt = ''
     let judgeRaw = ''
     if (this.config.replyPlan?.useJudge !== false && this.complete) {
@@ -820,6 +846,8 @@ class Runtime {
           candidates: baseAnchors,
           history,
           signals,
+          peers: await this.busPeers(),
+          inbound: parseInbound(userText),
         })
         const raw = await this.complete({
           system: '你是回复判断器，只输出 JSON。',
@@ -830,11 +858,18 @@ class Runtime {
         judgeRaw = String(raw ?? '').slice(0, 300)
         decision = normalizeDecision(parseJudge(raw))
         if (decision) {
+          if (!decision.scene || decision.scene === 'unknown') decision.scene = guessedScene
+          if (parseInbound(userText)) decision.ask = 'none'
+          if (parseInbound(userText) && !needsReply(userText)) decision.replyTo = ''
           if ((this.askMuteUntil ?? 0) >= this.turnCount || (this.questionStreak ?? 0) >= 2) decision.ask = 'none'
           if ((this.questionStreak ?? 0) >= 3) this.askMuteUntil = this.turnCount + 2
         }
-      } catch {
+      } catch (error) {
         decision = null
+        this.logger?.warn?.(`[companion] judge failed: ${error?.message ?? error}`)
+      }
+      if (!decision && judgeRaw) {
+        this.logger?.warn?.(`[companion] judge unparsed: ${judgeRaw.slice(0, 120)}`)
       }
     }
     if (decision) {
@@ -850,11 +885,31 @@ class Runtime {
     this.recentAnchors = [...(this.recentAnchors ?? []), ...finalAnchors.map((item) => item.text)].slice(-6)
     const anchorsText = renderAnchors(finalAnchors)
     const planWithPoint = { ...plan, emotionHint: emotionHint(this.state, posture) }
-    const planText = this.config.replyPlan?.enabled === false
+    const inbound = parseInbound(userText)
+    const suppressAsk = Boolean(inbound) || (this.questionStreak ?? 0) >= 2
+    if ((scene.updatedAt ?? 0) < (this.lastAssistantAt ?? 0) && this.chain) {
+      await Promise.race([this.chain, new Promise((resolve) => setTimeout(resolve, 1500))])
+      scene = await readJson(sceneFile).catch(() => null) ?? scene
+      scene.situation = cleanSituation(scene.situation)
+    }
+    let planText = this.config.replyPlan?.enabled === false
       ? ''
       : decision
         ? renderDecision(decision, planWithPoint)
-        : renderPlan(planWithPoint)
+        : withAskGuard(renderPlan(planWithPoint), suppressAsk)
+    if (planText && !decision) {
+      const hint = sceneHint(guessedScene)
+      if (hint) planText += '\n' + hint
+    }
+    if (planText) {
+      const repeat = repeatedPhrases(this.history, { turns: 3 })
+      if (repeat.length > 0) planText += '\n- 最近说过：' + repeat.map((phrase) => '「' + phrase + '」').join('、') + '；不要原句重复。'
+      const sceneText = renderScene(scene, now)
+      if (sceneText) planText += '\n[现在]\n' + sceneText
+    }
+    if (planText && inbound) {
+      planText += '\n- 这条消息是发给你的：涉及你的问题直接回答；不要转问对方。'
+    }
     this.lastPlan = planWithPoint
     void writeJson(path.join(this.root, this.config.character.id, 'last-plan.json'), {
       at: new Date().toISOString(),
@@ -883,6 +938,7 @@ class Runtime {
       currentValues: currentValuesFrom(this.store.all()),
       dayFacts,
       canon: canonItems,
+      relations: this.store.all().filter((record) => record.predicate === 'relation' && !record.validTo).slice(0, 4),
       anchorsText,
       planText,
       config: this.config,
@@ -990,7 +1046,8 @@ class Runtime {
       agent = found?.agent
     }
     if (!agent) return { ok: false, code: 'offline', detail: '对方会话不在线，消息没有发出去' }
-    const fromLabel = peers.find((peer) => peer.id === fromId)?.label ?? '另一个会话'
+    const sender = peers.find((peer) => peer.id === fromId)
+    const fromLabel = sender?.label ?? '另一个会话'
     agent.followup({
       id: randomUUID(),
       role: 'user',
@@ -1114,19 +1171,51 @@ class Runtime {
     const shapeLines = assistantText.split(/\n+/).filter((line) => line.trim()).length || 1
     this.recentPlans = [...(this.recentPlans ?? []), { length: this.lastPlan?.length ?? 'normal', lines: shapeLines, chars: assistantText.length }].slice(-5)
     this.questionStreak = /[？?]\s*$/.test(assistantText.trim()) ? (this.questionStreak ?? 0) + 1 : 0
+    this.lastAssistantAt = Date.now()
     this.history = appendTurns(this.history ?? [], turn.userText, assistantText, this.config.replyPlan?.historyTurns ?? 3, turn.at ?? Date.now())
     void writeJson(this.turnsPath, this.history).catch(() => {})
 
     this.enqueue(async () => {
+      const dbg = (stage) => void writeJson(path.join(this.root, this.config.character.id, 'last-post.json'), { at: new Date().toISOString(), stage }).catch(() => {})
+      dbg('start')
       await this.load()
+      dbg('loaded')
       const now = Date.now()
-      const extracted = await this.extractor.extract({
-        userText: turn.userText,
-        assistantText,
-        context: assistantText,
-      })
+      const previousScene = (await readJson(path.join(this.root, this.config.character.id, 'scene.json')).catch(() => null)) ?? null
+      const sceneContext = previousScene?.situation
+        ? assistantText + '\n\n[当前场景]\n在场：' + (previousScene.present ?? []).join('、') + '\n情景：' + previousScene.situation
+        : assistantText
+      let extracted
+      try {
+        extracted = await this.extractor.extract({
+          userText: turn.userText,
+          assistantText,
+          context: sceneContext,
+        })
+      } catch (error) {
+        dbg('extract-error: ' + String(error?.stack ?? error?.message ?? error).slice(0, 400))
+        throw error
+      }
+      dbg('extracted')
 
       await this.syncIdentity(extracted)
+      await writeJson(path.join(this.root, this.config.character.id, 'last-extract.json'), {
+        at: new Date().toISOString(),
+        strategy: this.config.extraction.strategy,
+        hasPrompt: Boolean(this.config.extraction.llm?.prompt),
+        scene: extracted.scene ?? null,
+        raw: extracted.raw ?? null,
+        failed: extracted.failed === true,
+        extractError: extracted.extractError ?? null,
+        facts: (extracted.facts ?? []).length,
+        episodes: (extracted.episodes ?? []).length,
+      }).catch(() => {})
+
+      const sceneFile = path.join(this.root, this.config.character.id, 'scene.json')
+      if (extracted.scene) {
+        const previousScene = (await readJson(sceneFile).catch(() => null)) ?? {}
+        await writeJson(sceneFile, mergeScene(previousScene, extracted.scene, now)).catch(() => {})
+      }
 
       // 待确认的设定更新（保守规则：同关键词 + 换新措辞）
       const candidatesPending = detectPending(this.profile, turn.userText)
@@ -1166,7 +1255,7 @@ class Runtime {
       }
 
       const mood = moodTag(this.state)
-      const candidates = [
+      let candidates = [
         ...(extracted.facts ?? []),
         ...(extracted.commitments ?? []),
         ...(extracted.episodes ?? []),
@@ -1207,6 +1296,36 @@ class Runtime {
             this.logger?.warn?.(`[companion] consolidation failed: ${error?.message ?? error}`)
           }
         }
+      }
+
+      const relationCandidates = candidates.filter((candidate) => candidate.predicate === 'relation')
+      if (relationCandidates.length > 0) {
+        const active = this.store.all().find((record) => record.predicate === 'relation' && !record.validTo)
+        const keep = []
+        for (const candidate of relationCandidates) {
+          if (!active) { keep.push(candidate); continue }
+          if (String(active.value ?? '') === String(candidate.value ?? '')) continue
+          if (candidate.explicit === true) {
+            candidate.entities = active.entities?.length ? active.entities : ['你']
+            keep.push(candidate)
+            continue
+          }
+          const item = {
+            id: makeId('pend'),
+            type: 'relation',
+            text: candidate.text,
+            value: candidate.value ?? '',
+            entities: active.entities?.length ? active.entities : ['你'],
+            keys: [String(candidate.value ?? '关系')],
+            who: 'her',
+            replaces: active.id,
+            reason: `关系从「${active.value ?? active.text}」变成「${candidate.value ?? candidate.text}」`,
+            at: new Date().toISOString(),
+          }
+          this.pending = [...this.pending, item].slice(-50)
+          await writeJson(this.pendingPath, this.pending)
+        }
+        candidates = [...candidates.filter((candidate) => candidate.predicate !== 'relation'), ...keep]
       }
 
       if (candidates.length > 0) {
@@ -1646,6 +1765,8 @@ function createManager(ctx, config) {
         })
       }
     }
+    const labelById = new Map(peersFromSessions(root, {}).map((peer) => [peer.id, peer.label]))
+    for (const item of results) item.label = labelById.get(item.id) ?? item.title
     results.sort((a, b) => (a.lastActive < b.lastActive ? 1 : -1))
     return { sessions: results.slice(0, 50) }
   }

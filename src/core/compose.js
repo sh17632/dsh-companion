@@ -40,7 +40,7 @@ function orderItems(records, order) {
  *   nowMs?: number,
  * }} input
  */
-export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], lengthMode = 'normal', planText = '', anchorsText = '' }) {
+export function compose({ state, memories, config, nowMs = Date.now(), currentValues = [], dayFacts = [], canon = [], relations = [], lengthMode = 'normal', planText = '', anchorsText = '' }) {
   const injection = config.injection
   const records = toRecords(memories)
 
@@ -100,10 +100,18 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
   const fixedTokens = estimateTokens([...stateLines, ...messagingLines, guidance].join('\n'))
   let remaining = Math.max(0, injection.maxTokens - fixedTokens)
 
+  const relationshipPattern = new RegExp(injection.relationshipPattern ?? '男朋友|女朋友|情侣|恋人')
+  const isRelationship = (record) => record.kind === 'fact'
+    && (record.predicate === 'relation' || (!record.predicate && relationshipPattern.test(record.text)))
+  const relationshipFacts = (Array.isArray(relations) && relations.length > 0
+    ? relations
+    : records.filter(isRelationship)).slice(0, 4)
+  const mainRecords = records.filter((record) => !isRelationship(record))
   const blocks = []
   for (const section of injection.sections) {
+    const source = section.kinds.includes('fact') ? mainRecords : records
     const matched = orderItems(
-      records.filter((record) => section.kinds.includes(record.kind)),
+      source.filter((record) => section.kinds.includes(record.kind)),
       section.order ?? 'score',
     ).slice(0, section.limit ?? 6)
 
@@ -143,6 +151,11 @@ export function compose({ state, memories, config, nowMs = Date.now(), currentVa
   }
   if (anchorsText) {
     lines.push(anchorsText)
+    lines.push('')
+  }
+  if (relationshipFacts.length > 0) {
+    lines.push(injection.relationshipTitle ?? '[关系]')
+    for (const record of relationshipFacts) lines.push(`- ${record.text}`)
     lines.push('')
   }
   if (canon.length > 0) {

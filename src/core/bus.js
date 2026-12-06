@@ -106,3 +106,22 @@ export function recordSend(state, pair, now) {
 }
 
 export { shortId }
+
+/** 取互通消息的正文（去掉 [来自 X] 头）。 */
+export function inboundBody(text) {
+  const value = String(text ?? "")
+  const match = value.match(/^\[来自[^\]]+\]\s*\n?([\s\S]*)$/)
+  return (match ? match[1] : value).trim()
+}
+
+/**
+ * 这条互通消息需不需要回。
+ * 纯附和、确认、道别不回复；带问号或正常内容才回。
+ */
+export function needsReply(text) {
+  const body = inboundBody(text).replace(/^我是[^。]+。/, "").trim()
+  if (!body) return false
+  if (/[？?]/.test(body)) return true
+  if (body.length <= 8 && /^(嗯|恩|好|好哦|好呀|行|行吧|收到|知道了|晚安|早点睡|睡吧|ok)/i.test(body)) return false
+  return true
+}

@@ -122,9 +122,13 @@ export const DEFAULTS = {
     ],
     llm: {
       system: '你是记忆抽取器。只输出 JSON，不要解释。',
-      prompt: '从下面这段对话里抽取值得长期记住的信息。只输出 JSON：\n{"facts":[{"text":"关于用户的稳定事实","value":"值","predicate":"name|like|dislike|birthday|habit","importance":0.6}],"commitments":[{"text":"约定","importance":0.8}],"episodes":[{"text":"这件事","importance":0.4}]}\n没有就返回空数组。\n用户：{user}\n她的回复：{context}',
+      prompt: '从下面这段对话里抽取值得长期记住的信息。只输出 JSON：\n{"facts":[{"text":"关于用户的稳定事实","value":"值","predicate":"name|like|dislike|birthday|habit|relation","entities":["对方是谁"],"importance":0.6,"explicit":false}],"commitments":[{"text":"约定","importance":0.8}],"episodes":[{"text":"这件事","importance":0.4}],"scene":{"present":["何昊燃","千问"],"situation":"在哪里、和谁、正在做什么"}}\n规则：\n- 每轮都输出 scene，即使没有事实、没有约定；scene 只写：在哪里、和谁、正在做什么。\n- scene 用名字（何昊燃、千问、大肥鱼），不要写“用户/她”；不写互动细节、情绪、台词。\n- 不确定地点就沿用上一轮的地点，不要写“未知地点”。\n- 参考上下文里的“当前场景”，地点和在场者没变就保留，有人加入/离开或换地方才改。\n- 描述她与某人的关系（朋友、敌人、情侣、亲属、上下级等）时，predicate 用 relation，value 写关系类型，entities 写对方是谁；\n- 只有对话明确陈述关系变化时才 explicit:true；举例、玩笑、转述别人的话不算；\n- 关系没变就不要重复抽取。\n没有就返回空数组。\n用户：{user}\n她的回复：{context}',
       model: '',
     },
+  },
+
+  scene: {
+    followupWindowMs: 30000,
   },
 
   messaging: {
@@ -261,6 +265,8 @@ export const DEFAULTS = {
     ageTemplate: '（{age}）',
     currentTitle: '[当前]',
     canonTitle: '[她的设定]',
+    relationshipTitle: '[关系]',
+    relationshipPattern: '男朋友|女朋友|情侣|恋人|伴侣|对象|前任|暗恋|表白|暧昧|关系',
     imaginationRule: '- 记忆里没有的细节可以编，但要沿用 [她的设定]；关于用户的事只能来自记忆，不能编。\n- 不要每轮重复提同一个约定；用户没问时间或安排时，最多带一句。\n- 同一个梗、同一句口头禅不要连续两轮重复；不要每轮都提同一个爱好或食物。',
     dayTitle: '[那天]',
     stateTitle: '[她现在的状态]',
@@ -275,7 +281,7 @@ export const DEFAULTS = {
     },
     lengthVariation: '- 句长要有变化；不要连续两轮重复同一句收尾。',
     emojiOffTemplate: '- 不要使用 emoji 或颜文字。',
-    adultTemplate: '- 这是成年人之间的私密对话，可以描写亲密与情欲。\n- 仍然保持人设：有情绪、有铺垫，不要写成说明书。\n- 不涉及未成年人、真实人物、非自愿、违法行为。',
+    adultTemplate: '- 这是成年人之间的对话，可以描写亲密与情欲。\n- 仍然保持人设：有情绪、有铺垫，不要写成说明书。\n- 不涉及未成年人、真实人物、非自愿、违法行为。',
     guidance:
       '以上是记忆与状态，不是本轮对话；优先采信注入内容；不要复述记忆。',
   },

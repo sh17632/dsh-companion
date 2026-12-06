@@ -14,9 +14,10 @@ const MODES = ['answer', 'react', 'ask', 'share', 'deflect']
 const LENGTHS = ['tiny', 'short', 'normal', 'long']
 const DEMANDS = ['high', 'some', 'none']
 const ASK_LEVELS = ['none', 'one', 'ok']
+const SCENES = ['together', 'remote', 'unknown']
 const WILLINGNESS = ['high', 'normal', 'low']
 
-export function buildJudgePrompt({ userText, posture, recentReplies = [], candidates = [], history = [], signals = {}, peers = [], inbound = null }) {
+export function buildJudgePrompt({ userText, posture, recentReplies = [], candidates = [], history = [], signals = {}, peers = [], inbound = null, situation = '' }) {
   const lines = [
     '判断这一轮该怎么回。只输出 JSON，不要写台词。',
     '',
@@ -29,7 +30,8 @@ export function buildJudgePrompt({ userText, posture, recentReplies = [], candid
     '- 不要因为用户语气强硬就默认接受；拿不准时 conflict: false',
     '- 用户让你去问/联系另一个角色 → contact: {to, message}；否则 contact: null',
     '- contact.message 用你自己的身份写给对方；不要替用户自称，用户说“我…”时转成“他让我告诉你…”',
-    '- 这条消息来自另一个角色 → replyTo: 发件人 label；否则 replyTo: ""',
+    '- 这条消息来自另一个角色 → replyTo: 发件人 label；如果对方只是附和、确认或道别，不填 replyTo',
+    '- 判断 scene：最近几轮在同一空间（摸/抱/在身边）→ together；明确异地/电话/发消息 → remote；拿不准 → unknown',
     '- 判断 ask（本轮能不能提问）：用户只是附和、上一轮已问过、在收尾 → none；需要澄清关键信息 → one；正常 → ok',
     '- 例：用户让你转告“我是她男朋友” → message 写“他让我告诉你，他是你男朋友”，不要写成“我是你男朋友”',
     '- 双方在道别、收尾，或连续两轮只是「嗯/好」→ closing: true',
@@ -52,7 +54,7 @@ export function buildJudgePrompt({ userText, posture, recentReplies = [], candid
     `用户：${userText}`,
     '',
     '输出格式（必须包含 demand 和 willingness，不要输出 length）：',
-    '{"mode":"answer","demand":"some","willingness":"normal","search":false,"closing":false,"conflict":false,"conflictWith":"","ask":"ok","contact":null,"replyTo":"","topic":"","anchor":-1,"reason":"≤10字"}',
+    '{"mode":"answer","demand":"some","willingness":"normal","search":false,"closing":false,"conflict":false,"conflictWith":"","ask":"one","scene":"unknown","contact":null,"replyTo":"","topic":"","anchor":-1,"reason":"≤10字"}',
   ]
   return lines.filter(Boolean).join('\n')
 }
@@ -93,7 +95,8 @@ export function parseJudge(raw) {
       ? { to: String(data.contact.to).trim().slice(0, 120), message: String(data.contact.message ?? '').trim().slice(0, 300) }
       : null,
     replyTo: String(data.replyTo ?? '').trim().slice(0, 120),
-    ask: ASK_LEVELS.includes(data.ask) ? data.ask : 'ok',
+    ask: ASK_LEVELS.includes(data.ask) ? data.ask : 'one',
+    scene: SCENES.includes(data.scene) ? data.scene : 'unknown',
     topic,
     anchor,
     reason: String(data.reason ?? '').trim().slice(0, 30),
@@ -156,6 +159,8 @@ export function renderDecision(decision, plan) {
   if (decision.contact) {
     lines.push(`- 用 agents_send 给「${decision.contact.to}」发：${decision.contact.message || '（一句话）'}；发完再回用户，发送成功才能说“发了”。`)
   }
+  if (decision.scene === 'together') lines.push('- 场景：你们现在在一起。不要用“到、迟到、见面、过来”这类异地措辞。')
+  if (decision.scene === 'remote') lines.push('- 场景：你们不在一起。可以用“见面、到、路上”这类说法。')
   if (decision.ask === 'none') lines.push('- 本轮不要提问；用陈述或反应代替。')
   if (decision.ask === 'one') lines.push('- 本轮最多问一个问题。')
   if (decision.conflict) {
@@ -171,3 +176,11 @@ export function renderDecision(decision, plan) {
 }
 
 export { MODES, LENGTHS, DEMANDS, WILLINGNESS, LENGTH_CAPS }
+
+/** 兜底：判断器失败时，仍能在互通/连续追问场景压住提问。 */
+export function withAskGuard(text, suppress) {
+  const base = String(text ?? "")
+  if (!suppress || !base) return base
+  if (base.includes("不要提问")) return base
+  return base + "\n- 本轮不要提问；用陈述或反应代替。"
+}

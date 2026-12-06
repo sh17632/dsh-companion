@@ -1520,7 +1520,7 @@ window.__ModuleLoader__.load({
           anchor.download = `companion-${session.id.slice(0, 12)}.json`
           anchor.click()
           URL.revokeObjectURL(url)
-          setStatus(`已导出「${session.title}」`)
+          setStatus(`已导出「${session.label ?? session.title}」`)
         } catch (error) {
           onError(error.message)
         }
@@ -1577,8 +1577,8 @@ window.__ModuleLoader__.load({
                   h('button', {
                     className: 'cmp-btn', style: { padding: '2px 6px', fontSize: 12 }, disabled: busy,
                     onClick: () => {
-                      if (!window.confirm(`清空「${session.title}」的记忆/情绪/人设/设置？`)) return
-                      void run(() => callApi('sessions.reset', { sessionId: session.id }), `已清空「${session.title}」`)
+                      if (!window.confirm(`清空「${session.label ?? session.title}」的记忆/情绪/人设/设置？`)) return
+                      void run(() => callApi('sessions.reset', { sessionId: session.id }), `已清空「${session.label ?? session.title}」`)
                     },
                   }, '清空'),
                   h('button', {

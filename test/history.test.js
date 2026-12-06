@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { appendTurns, trimTurns } from '../src/core/history.js'
+import { appendTurns, repeatedPhrases, trimTurns } from '../src/core/history.js'
 
 test('历史：最多保留 3 轮（6 条）', () => {
   const list = Array.from({ length: 10 }, (_, index) => ({ role: index % 2 ? 'her' : 'you', text: `m${index}`, at: index }))
@@ -23,4 +23,15 @@ test('历史：追加一轮后只留最近', () => {
   assert.equal(next.length, 2)
   assert.equal(next[0].text, 'c')
   assert.equal(next[1].text, 'd')
+})
+
+test('口癖：重复短句会被挑出来', () => {
+  const history = [
+    { role: 'you', text: '吃吗' },
+    { role: 'her', text: '吃你的。' },
+    { role: 'you', text: '好' },
+    { role: 'her', text: '嗯。吃你的。' },
+  ]
+  const list = repeatedPhrases(history)
+  assert.ok(list.includes('吃你的'))
 })
